@@ -80,7 +80,7 @@ class Config:
 
     # --- Проект и бренд ---
     project_name: str = field(
-        default_factory=lambda: os.getenv("PROJECT_NAME", "KznNET")
+        default_factory=lambda: os.getenv("PROJECT_NAME", "KJZNNET")
     )
     _payment_bank: str = field(
         default_factory=lambda: os.getenv("PAYMENT_BANK", "Т-Банк")

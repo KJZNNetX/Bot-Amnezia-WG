@@ -301,7 +301,7 @@ def register(bot: telebot.TeleBot):
 
         import time as _t
 
-        wh_url = os.getenv("WEBHOOK_URL", "https://experienced-volume-herbs-remedy.trycloudflare.com").strip().rstrip("/")
+        wh_url = os.getenv("WEBHOOK_URL", "https://irc-loop-automatically-philips.trycloudflare.com").strip().rstrip("/")
         app_url = f"{wh_url}?t={int(_t.time())}"
 
         inline_markup = InlineKeyboardMarkup()
@@ -309,6 +309,9 @@ def register(bot: telebot.TeleBot):
         inline_markup.row(
             InlineKeyboardButton("🔄 Обновить", callback_data="admin_dash_refresh"),
             InlineKeyboardButton("💾 Скачать бэкап", callback_data="admin_backup_db"),
+        )
+        inline_markup.row(
+            InlineKeyboardButton("⚡ Cloudflare VLESS", callback_data="admin_cf_vless"),
         )
 
         reply_markup = ReplyKeyboardMarkup(resize_keyboard=True)
@@ -352,6 +355,45 @@ def register(bot: telebot.TeleBot):
     def cb_admin_backup_db(call):
         bot.answer_callback_query(call.id)
         _send_backup_files(call.message.chat.id)
+
+    def _send_cf_vless(chat_id):
+        url_file = "/home/vpnuser/vpn_url.txt"
+        if not os.path.exists(url_file):
+            bot.send_message(chat_id, "⚠️ Файл туннеля не найден. Возможно, служба cloudflared-vpn выключена.")
+            return
+        with open(url_file, "r", encoding="utf-8") as f:
+            url = f.read().strip()
+        domain = url.replace("https://", "").split("/")[0]
+        uuid = "52f7be11-4e3b-4c26-93ac-de9516788f5e"
+        vless_link = f"vless://{uuid}@{domain}:443?type=ws&security=tls&path=%2Fvpn-cf&host={domain}&sni={domain}#SE-Cloudflare-WS"
+
+        qr_file = "/tmp/cf_vpn_qr.png"
+        subprocess.run(["qrencode", "-o", qr_file, "-s", "8", vless_link], check=False)
+
+        caption = (
+            "🔄 <b>Cloudflare Quick Tunnel (SE)</b>\n\n"
+            f"Домен: <code>{html.escape(domain)}</code>\n\n"
+            "<b>Ссылка для HAPP / Amnezia:</b>\n"
+            f"<code>{html.escape(vless_link)}</code>\n\n"
+            "<i>Нажмите на ссылку выше, чтобы скопировать её.</i>"
+        )
+        if os.path.exists(qr_file):
+            with open(qr_file, "rb") as photo:
+                bot.send_photo(chat_id, photo, caption=caption, parse_mode="HTML")
+        else:
+            bot.send_message(chat_id, caption, parse_mode="HTML")
+
+    @bot.callback_query_handler(func=lambda c: c.data == "admin_cf_vless")
+    @admin_only_callback
+    def cb_admin_cf_vless(call):
+        _send_cf_vless(call.message.chat.id)
+        with contextlib.suppress(Exception):
+            bot.answer_callback_query(call.id)
+
+    @bot.message_handler(commands=["cf", "vless"])
+    @admin_only
+    def cmd_admin_cf_vless(message):
+        _send_cf_vless(message.chat.id)
 
     @bot.message_handler(func=lambda m: m.text in ("💾 Бэкап БД", "💾 Бэкап сейчас", "/backup") and m.from_user.id in getattr(cfg, "admin_ids", [cfg.admin_id]))
     def msg_backup_db(message):

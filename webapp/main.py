@@ -61,6 +61,7 @@ from webapp.utils import (
 # Импорт модульных роутеров
 from webapp.routers import (
     broadcast_router,
+    client_router,
     dashboard_router,
     servers_router,
     settings_router,
@@ -105,22 +106,32 @@ app.include_router(servers_router)
 app.include_router(settings_router)
 app.include_router(tickets_router)
 app.include_router(broadcast_router)
+app.include_router(client_router)
 
 # Статические файлы WebApp
 static_dir = os.path.join(os.path.dirname(__file__), "static")
 app.mount("/static", StaticFiles(directory=static_dir), name="static")
 
 
-@app.get("/")
-async def root():
+def _no_cache_html(filename: str) -> FileResponse:
     return FileResponse(
-        os.path.join(static_dir, "index.html"),
+        os.path.join(static_dir, filename),
         headers={
             "Cache-Control": "no-cache, no-store, must-revalidate, max-age=0",
             "Pragma": "no-cache",
-            "Expires": "0"
-        }
+            "Expires": "0",
+        },
     )
+
+
+@app.get("/")
+async def root():
+    return _no_cache_html("index.html")
+
+
+@app.get("/client")
+async def client_app():
+    return _no_cache_html("client.html")
 
 
 # ─── Инициализация Telegram Бота и Webhook ───────────────────────────────────

@@ -48,3 +48,12 @@ class CreateUserPayload(BaseModel):
     alias: str
     server_name: str
     server_alias: str
+
+
+class ClientRenamePayload(BaseModel):
+    ip: str
+    alias: str
+
+
+class ClientTicketPayload(BaseModel):
+    text: str

@@ -14,6 +14,7 @@ UX-улучшения v2:
 """
 
 import contextlib
+import html
 import os
 import subprocess
 from datetime import datetime
@@ -250,32 +251,52 @@ def register(bot: telebot.TeleBot):
 
 # ── /start — админка ────────────────────────────────────────────────────
     def _build_admin_dashboard():
+        from database import get_pending_tg_users, get_tickets
+        from vpn_engine import get_node_metrics
+
         stats = get_vpn_stats()
         total = len(stats)
         online = sum(1 for s in stats if s.get("online_emoji", "") in ("🟢", "🟡"))
+        open_tickets = len(get_tickets(status="open"))
+        waiting_cnt = len(get_pending_tg_users())
 
         local_cpu = psutil.cpu_percent(interval=None)
         local_ram = psutil.virtual_memory().percent
 
         nodes_lines = []
         for node in cfg.vpn_containers:
-            alias = node.get("alias") or node.get("name") or "Node"
+            alias = html.escape(str(node.get("alias") or node.get("name") or "Node"))
             if node.get("host") == "local":
-                nodes_lines.append(f"{alias}\n   └ 🟢 🖥 `{local_cpu:.0f}%` CPU  |  💾 `{local_ram:.0f}%` RAM")
+                nodes_lines.append(f"• <b>{alias}</b>\n   🟢 CPU <code>{local_cpu:.0f}%</code> · RAM <code>{local_ram:.0f}%</code>")
             else:
-                nodes_lines.append(f"{alias}\n   └ 🟢 Активен")
+                m = None
+                try:
+                    m = get_node_metrics(node)
+                except Exception:
+                    m = None
+                if m:
+                    nodes_lines.append(
+                        f"• <b>{alias}</b>\n   🟢 CPU <code>{float(m.get('cpu') or 0):.0f}%</code> · RAM <code>{float(m.get('ram') or 0):.0f}%</code>"
+                    )
+                else:
+                    nodes_lines.append(f"• <b>{alias}</b>\n   🔴 Офлайн / недоступен")
 
-        nodes_block = "\n".join(nodes_lines) if nodes_lines else "   └ Ноды не настроены"
+        nodes_block = "\n".join(nodes_lines) if nodes_lines else "• Ноды не настроены"
         now_str = datetime.now().strftime("%d.%m.%Y  %H:%M")
 
+        alerts_line = ""
+        if open_tickets or waiting_cnt:
+            alerts_line = f"\n💬 Тикеты: <b>{open_tickets}</b>  ·  🚪 Зал: <b>{waiting_cnt}</b>"
+
         dash_text = (
-            f"👑 *{cfg.project_name} Admin Panel*\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            f"🟢 Онлайн: *{online}*  |  👥 Всего: *{total}*\n\n"
-            f"📡 *Серверы и ноды ({len(cfg.vpn_containers)}):*\n"
+            f"🛡 <b>{html.escape(cfg.project_name)} · Admin Panel</b>\n"
+            "────────────────────\n"
+            f"🟢 Онлайн: <b>{online}</b>  |  👥 Всего: <b>{total}</b>"
+            f"{alerts_line}\n\n"
+            f"📡 <b>Серверы и ноды ({len(cfg.vpn_containers)}):</b>\n"
             f"{nodes_block}\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            f"🕐 {now_str}"
+            "────────────────────\n"
+            f"🕐 <code>{now_str}</code>"
         )
 
         import time as _t
@@ -316,14 +337,14 @@ def register(bot: telebot.TeleBot):
                 chat_id=message.chat.id,
                 menu_button=MenuButtonWebApp(type="web_app", text="Web-Панель", web_app=WebAppInfo(url=app_url))
             )
-        bot.send_message(message.chat.id, dash_text, reply_markup=inline_markup, parse_mode="Markdown")
+        bot.send_message(message.chat.id, dash_text, reply_markup=inline_markup, parse_mode="HTML")
 
     @bot.callback_query_handler(func=lambda c: c.data == "admin_dash_refresh")
     @admin_only_callback
     def cb_admin_dash_refresh(call):
         dash_text, inline_markup, _, _ = _build_admin_dashboard()
         with contextlib.suppress(Exception):
-            bot.edit_message_text(dash_text, call.message.chat.id, call.message.message_id, reply_markup=inline_markup, parse_mode="Markdown")
+            bot.edit_message_text(dash_text, call.message.chat.id, call.message.message_id, reply_markup=inline_markup, parse_mode="HTML")
         bot.answer_callback_query(call.id, "Сводка обновлена 🔄")
 
     @bot.callback_query_handler(func=lambda c: c.data == "admin_backup_db")
@@ -339,7 +360,7 @@ def register(bot: telebot.TeleBot):
     @bot.message_handler(func=lambda m: m.text in ("🔄 Сводка", "📡 Серверы", "🛠 Сервис") and m.from_user.id in getattr(cfg, "admin_ids", [cfg.admin_id]))
     def msg_servers_redirect(message):
         dash_text, inline_markup, reply_markup, app_url = _build_admin_dashboard()
-        bot.send_message(message.chat.id, dash_text, reply_markup=inline_markup, parse_mode="Markdown")
+        bot.send_message(message.chat.id, dash_text, reply_markup=inline_markup, parse_mode="HTML")
 
     @bot.message_handler(commands=["link"])
     @admin_only

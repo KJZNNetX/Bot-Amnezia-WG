@@ -70,3 +70,57 @@ def test_server_tag_isolation():
     assert _server_tag("🇸🇪 SE Exit-Node") == "SE"
     assert _server_tag("🇩🇪 DE Server") == "DE"
     assert _server_tag("🇳🇱 NL Gateway") == "NL"
+
+
+def _make_signed_init_data(user_id: int, username: str = "testuser", first_name: str = "Test") -> str:
+    """Генерирует валидный Telegram WebApp initData с подписью HMAC-SHA256."""
+    import hashlib
+    import hmac
+    import json
+    import time
+    from urllib.parse import urlencode
+    from config import cfg
+
+    params = {
+        "auth_date": str(int(time.time())),
+        "user": json.dumps({"id": user_id, "username": username, "first_name": first_name}),
+    }
+    data_check = "\n".join(f"{k}={v}" for k, v in sorted(params.items()))
+    secret = hmac.new(b"WebAppData", cfg.token.encode(), hashlib.sha256).digest()
+    params["hash"] = hmac.new(secret, data_check.encode(), hashlib.sha256).hexdigest()
+    return urlencode(params)
+
+
+def test_client_webapp_routes_and_auth():
+    """Проверка клиентского WebApp (/client), CSS-темы и защиты /api/client/*."""
+    r_html = client.get("/client")
+    assert r_html.status_code == 200
+    assert "Личный кабинет" in r_html.text
+
+    r_theme = client.get("/static/theme.css")
+    assert r_theme.status_code == 200
+
+    # Без авторизации и в dev_mode должен быть 401
+    assert client.get("/api/client/profile").status_code == 401
+    assert client.get("/api/client/profile", headers={"X-Telegram-Init-Data": "dev_mode"}).status_code == 401
+
+    # С валидной подписью клиента доступ к своему профилю работает, но админка запрещена (403)
+    signed = _make_signed_init_data(user_id=999888777)
+    r_prof = client.get("/api/client/profile", headers={"X-Telegram-Init-Data": signed})
+    assert r_prof.status_code == 200
+    body = r_prof.json()
+    assert body["ok"] is True
+    assert "devices" in body
+    assert "subscription" in body
+
+    # Попытка переименовать чужой IP отклоняется с 403
+    r_rename = client.post(
+        "/api/client/device/rename",
+        json={"ip": "10.8.1.99", "alias": "Hack"},
+        headers={"X-Telegram-Init-Data": signed},
+    )
+    assert r_rename.status_code == 403
+
+    # Клиент не может открыть админские эндпоинты
+    r_adm = client.get("/api/settings", headers={"X-Telegram-Init-Data": signed})
+    assert r_adm.status_code == 403

@@ -9,13 +9,17 @@ handlers/client.py — Клиентское меню (v4.0 — «Единый б
 """
 
 from datetime import datetime
+import html
+import os
 
 import telebot
 from telebot.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     KeyboardButton,
+    MenuButtonWebApp,
     ReplyKeyboardMarkup,
+    WebAppInfo,
 )
 
 from config import cfg, logger
@@ -28,23 +32,37 @@ from database import (
     update_user_field,
 )
 from handlers.decorators import admin_only_callback, group_member_only, rate_limit
-from vpn_engine import apply_limit
+from vpn_engine import apply_limit, get_vpn_stats
 
-# ─── Reply-клавиатура клиента (2 кнопки внизу экрана) ─────────────────────────
+# ─── Reply-клавиатура клиента ─────────────────────────────────────────────────
 
 _CLIENT_KEYBOARD = ReplyKeyboardMarkup(resize_keyboard=True, row_width=1)
 _CLIENT_KEYBOARD.add(KeyboardButton("👤 Профиль"))
 
 
-def _device_name_display(ip: str, client_alias: str) -> str:
-    """Формирует красивое имя устройства."""
-    if not client_alias:
-        return f"Конфигурация #{ip.split('.')[-1]}"
-    return f"{client_alias} (#{ip.split('.')[-1]})"
+def _get_client_webapp_url() -> str:
+    """Возвращает URL клиентского Mini App из WEBHOOK_URL."""
+    wh_url = os.getenv("WEBHOOK_URL", "").strip().rstrip("/")
+    if not wh_url:
+        return ""
+    return f"{wh_url}/client"
+
+
+def _device_name_display(ip: str, client_alias: str, protocol: str = "") -> str:
+    """Формирует красивое имя устройства с локацией сервера (plain text)."""
+    flag = ""
+    proto_u = (protocol or "").upper()
+    if "SE" in proto_u.split() or "🇸🇪" in (protocol or ""):
+        flag = "🇸🇪 "
+    elif "RU" in proto_u.split() or "🇷🇺" in (protocol or ""):
+        flag = "🇷🇺 "
+
+    base = client_alias if client_alias else f"Конфигурация #{ip.split('.')[-1]}"
+    return f"{flag}{base} (#{ip.split('.')[-1]})"
 
 
 def _account_status_text(tg_user_id: int, username: str) -> str:
-    """Формирует текст дашборда (версия с Устройствами)."""
+    """Формирует текст дашборда (версия с Устройствами и статусом)."""
     devices = get_devices_by_tg_id(tg_user_id)
     if not devices:
         return "⚠️ Профиль не найден. Обратитесь к администратору."
@@ -63,10 +81,10 @@ def _account_status_text(tg_user_id: int, username: str) -> str:
                 exp_str = exp.strftime("%d.%m.%Y")
                 if days_left > 0:
                     status_net = "🔴 Ограничен" if any_punished else "🟢 Активен"
-                    date_line = f"📅 Оплачено до: {exp_str} (Осталось: {days_left} дн.)"
+                    date_line = f"📅 Оплачено до: <b>{exp_str}</b> (осталось {days_left} дн.)"
                 else:
                     status_net = "🔴 Просрочен"
-                    date_line = f"📅 Истекло: {exp_str} (Просрочено {abs(days_left)} дн. назад)"
+                    date_line = f"📅 Истекло: <b>{exp_str}</b> (просрочено {abs(days_left)} дн.)"
         except ValueError:
             status_net = "⚠️ Ошибка"
             date_line = ""
@@ -74,13 +92,27 @@ def _account_status_text(tg_user_id: int, username: str) -> str:
         status_net = "❓ Не задана"
         date_line = ""
 
-    dev_lines = "\n".join(f"🔹 {_device_name_display(d['ip_address'], d['client_alias'])}" for d in devices)
+    stats_by_ip = {}
+    try:
+        stats_by_ip = {s.get("ip"): s for s in get_vpn_stats()}
+    except Exception:
+        pass
+
+    dev_rows = []
+    for d in devices:
+        st = stats_by_ip.get(d["ip_address"], {})
+        dot = st.get("online_emoji", "🔹")
+        if dot == "⚫":
+            dot = "⚪"
+        proto = d["protocol"] or st.get("server_alias", "")
+        dev_rows.append(f"{dot} {html.escape(_device_name_display(d['ip_address'], d['client_alias'], proto))}")
+    dev_lines = "\n".join(dev_rows)
 
     lines = [
-        f"🛡 <b>Личный кабинет {cfg.project_name}</b>",
-        "━" * 20,
-        f"👤 Аккаунт: {username}",
-        f"🟢 Статус сети: {status_net}",
+        f"🛡 <b>Личный кабинет {html.escape(cfg.project_name)}</b>",
+        "────────────────────",
+        f"👤 Аккаунт: {html.escape(username)}",
+        f"📡 Статус: {status_net}",
     ]
     if date_line:
         lines.append(date_line)
@@ -88,15 +120,18 @@ def _account_status_text(tg_user_id: int, username: str) -> str:
         "",
         "📱 <b>Ваши устройства:</b>",
         dev_lines,
-        "━" * 20,
-        "👇 Выберите действие в меню ниже:",
+        "────────────────────",
+        "Выберите действие или откройте веб-кабинет:",
     ]
     return "\n".join(lines)
 
 
 def _get_inline_menu():
-    """Новая сетка кнопок."""
+    """Единая inline-сетка меню клиента (с кнопкой Mini App)."""
     markup = InlineKeyboardMarkup(row_width=2)
+    app_url = _get_client_webapp_url()
+    if app_url:
+        markup.add(InlineKeyboardButton("🌐 Открыть личный кабинет", web_app=WebAppInfo(url=app_url)))
     markup.add(InlineKeyboardButton("💳 Оплатить / Продлить", callback_data="client_pay"))
     markup.add(
         InlineKeyboardButton("➕ Запросить устр-во (Скоро)", callback_data="client_req_device"),
@@ -176,32 +211,66 @@ def register(bot: telebot.TeleBot):
                 "name": f_name,
                 "username": u_name or f"ID:{uid}",
             }
+            unbound_markup = InlineKeyboardMarkup()
+            app_url = _get_client_webapp_url()
+            if app_url:
+                try:
+                    bot.set_chat_menu_button(
+                        chat_id=message.chat.id,
+                        menu_button=MenuButtonWebApp(type="web_app", text="Кабинет", web_app=WebAppInfo(url=app_url)),
+                    )
+                except Exception:
+                    pass
+                unbound_markup.add(InlineKeyboardButton("🌐 Открыть кабинет", web_app=WebAppInfo(url=app_url)))
             bot.send_message(
                 message.chat.id,
-                "👋 <b>Привет!</b>\n\n"
-                "Ваш профиль ещё не привязан.\n"
-                "Обратитесь к администратору — как только он настроит доступ, "
-                "напишите /start снова.",
+                f"👋 <b>Привет, {html.escape(f_name)}!</b>\n\n"
+                f"Ваш профиль ещё не привязан к VPN.\n"
+                f"Передайте администратору ваш ID: <code>{uid}</code>\n\n"
+                "Как только доступ будет настроен, нажмите /start снова.",
                 parse_mode="HTML",
-                reply_markup=_CLIENT_KEYBOARD,
+                reply_markup=unbound_markup if app_url else _CLIENT_KEYBOARD,
             )
             return
 
-        text = _account_status_text(uid, username)
+        app_url = _get_client_webapp_url()
+        if app_url:
+            try:
+                bot.set_chat_menu_button(
+                    chat_id=message.chat.id,
+                    menu_button=MenuButtonWebApp(type="web_app", text="Кабинет", web_app=WebAppInfo(url=app_url)),
+                )
+            except Exception:
+                pass
 
-        # Отправляем системное сообщение для обновления Reply-клавиатуры
-        bot.send_message(
-            message.chat.id,
-            "👋 Добро пожаловать! Главное меню обновлено.",
-            reply_markup=_CLIENT_KEYBOARD,
-        )
-        # Сразу показываем дашборд с inline-кнопками
+        text = _account_status_text(uid, username)
         bot.send_message(
             message.chat.id,
             text,
             reply_markup=_get_inline_menu(),
             parse_mode="HTML",
         )
+
+    @bot.callback_query_handler(func=lambda c: c.data == "client_back_home")
+    def cb_client_back_home(call):
+        bot.answer_callback_query(call.id)
+        uid = call.from_user.id
+        username = (
+            f"@{call.from_user.username}" if call.from_user.username else call.from_user.first_name or "Клиент"
+        )
+        if not get_user_by_tg_id(uid):
+            return
+        text = _account_status_text(uid, username)
+        try:
+            bot.edit_message_text(
+                text,
+                call.message.chat.id,
+                call.message.message_id,
+                reply_markup=_get_inline_menu(),
+                parse_mode="HTML",
+            )
+        except Exception:
+            bot.send_message(call.message.chat.id, text, reply_markup=_get_inline_menu(), parse_mode="HTML")
 
     # ── Кнопка «👤 Профиль» ──────────────────────────────────────────────────
     @bot.message_handler(func=lambda m: m.text == "👤 Профиль")
@@ -259,8 +328,9 @@ def register(bot: telebot.TeleBot):
     @bot.callback_query_handler(func=lambda c: c.data == "client_howto")
     def cb_client_howto(call):
         bot.answer_callback_query(call.id)
-        bot.send_message(
-            call.message.chat.id,
+        back_markup = InlineKeyboardMarkup()
+        back_markup.add(InlineKeyboardButton("◀️ Назад в кабинет", callback_data="client_back_home"))
+        howto_text = (
             "🛠 <b>Инструкция по подключению:</b>\n\n"
             "1️⃣ Установите приложение AmneziaVPN\n"
             "   🍏 iOS: <a href='https://apps.apple.com/us/app/amneziavpn/id1600529900'>AmneziaVPN</a> для всех | <a href='https://apps.apple.com/ru/app/defaultvpn/id6744725017'>Default VPN</a> для РУ\n"
@@ -269,10 +339,25 @@ def register(bot: telebot.TeleBot):
             "2️⃣ Откройте приложение → «➕» → «Импорт из файла или QR»\n\n"
             "3️⃣ Используйте конфиг, выданный администратором\n\n"
             "4️⃣ Нажмите «Подключить» — готово!\n\n"
-            "❓ Если возникли вопросы — обратитесь к администратору.",
-            parse_mode="HTML",
-            disable_web_page_preview=True,
+            "❓ Если возникли вопросы — обратитесь в поддержку."
         )
+        try:
+            bot.edit_message_text(
+                howto_text,
+                call.message.chat.id,
+                call.message.message_id,
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+                reply_markup=back_markup,
+            )
+        except Exception:
+            bot.send_message(
+                call.message.chat.id,
+                howto_text,
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+                reply_markup=back_markup,
+            )
 
     # ── Приём фото чека ───────────────────────────────────────────────────────
     def _receive_receipt(message, tg_user_id: int):
@@ -286,8 +371,8 @@ def register(bot: telebot.TeleBot):
         if not message.photo and not message.document:
             msg = bot.reply_to(
                 message,
-                "⚠️ Пожалуйста, пришлите именно *фото* или скриншот чека (не текст).\n"
-                "<i>(Или нажмите «👤 Профиль» для отмены)</i>",
+                "⚠️ Пожалуйста, пришлите именно <b>фото</b> или скриншот чека (не текст).\n"
+                "<i>(Или нажмите «👤 Профиль» / «/start» для отмены)</i>",
                 parse_mode="HTML",
             )
             bot.register_next_step_handler(msg, _receive_receipt, tg_user_id)
@@ -464,8 +549,9 @@ def register(bot: telebot.TeleBot):
             # Если несколько, даем выбрать
             markup = InlineKeyboardMarkup(row_width=1)
             for d in devices:
-                name = _device_name_display(d["ip_address"], d["client_alias"])
+                name = _device_name_display(d["ip_address"], d["client_alias"], d["protocol"] or "")
                 markup.add(InlineKeyboardButton(name, callback_data=f"client_rename_do|{d['ip_address']}"))
+            markup.add(InlineKeyboardButton("◀️ Назад в кабинет", callback_data="client_back_home"))
             bot.edit_message_text(
                 "✏️ Выберите устройство для переименования:",
                 call.message.chat.id,
@@ -495,7 +581,7 @@ def register(bot: telebot.TeleBot):
         update_user_field(ip, "client_alias", clean_name)
         log_audit("CLIENT_RENAME", target_ip=ip, details=f"new_client_alias={clean_name}")
 
-        bot.send_message(message.chat.id, f"✅ Устройство переименовано в <b>{clean_name}</b>!", parse_mode="HTML")
+        bot.send_message(message.chat.id, f"✅ Устройство переименовано в <b>{html.escape(clean_name)}</b>!", parse_mode="HTML")
         # Вызываем дашборд заново, чтобы обновить текст
         cmd_start_client(message)
 

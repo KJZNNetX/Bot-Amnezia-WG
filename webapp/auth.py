@@ -63,3 +63,17 @@ async def require_admin(request: Request) -> dict:
         logger.warning(f"Access denied: user {user.get('id')} is not in admin_ids {admin_id_list}")
         raise HTTPException(status_code=403, detail="Forbidden: Admin access required")
     return user
+
+
+async def require_client(request: Request) -> dict:
+    """Dependency: проверяет валидную подпись Telegram WebApp initData для любого клиента."""
+    init_data = request.headers.get("X-Telegram-Init-Data", "")
+    if not init_data:
+        raise HTTPException(status_code=401, detail="Missing X-Telegram-Init-Data")
+    if init_data == "dev_mode":
+        raise HTTPException(status_code=401, detail="dev_mode authentication is disabled in production")
+
+    user = _verify_init_data(init_data)
+    if not user or not str(user.get("id", "")).isdigit():
+        raise HTTPException(status_code=401, detail="Invalid Telegram user payload")
+    return user

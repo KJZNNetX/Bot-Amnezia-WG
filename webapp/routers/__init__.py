@@ -8,6 +8,7 @@ from .servers import router as servers_router
 from .settings import router as settings_router
 from .tickets import router as tickets_router
 from .broadcast import router as broadcast_router
+from .client import router as client_router
 
 __all__ = [
     "dashboard_router",
@@ -17,4 +18,5 @@ __all__ = [
     "settings_router",
     "tickets_router",
     "broadcast_router",
+    "client_router",
 ]

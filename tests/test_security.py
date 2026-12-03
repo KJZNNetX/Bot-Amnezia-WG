@@ -336,3 +336,16 @@ def test_client_bot_rename_idor_blocked(monkeypatch):
         assert captured.get("last_alert", (None, False))[1] is True
     finally:
         delete_user(owner_ip)
+
+
+def test_bot_version_and_developer_info():
+    """Проверка версии 1.0.0 и информации о разработчике в боте."""
+    import handlers.client as client_mod
+
+    assert cfg.version == "1.0.0"
+    assert cfg.developer_name
+    assert cfg.developer_url.startswith("https://")
+    about = client_mod._about_text()
+    assert "v1.0.0" in about
+    assert cfg.developer_name in about
+    assert cfg.developer_url in about

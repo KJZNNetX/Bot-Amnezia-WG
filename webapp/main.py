@@ -86,7 +86,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="VPN Admin WebApp", docs_url=None, redoc_url=None, lifespan=lifespan)
+app = FastAPI(title="KJZNNETx VPN WebApp", version=cfg.version, docs_url=None, redoc_url=None, lifespan=lifespan)
 
 
 # Заголовки безопасности и rate-limit API

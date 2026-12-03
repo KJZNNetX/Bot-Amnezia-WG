@@ -91,8 +91,8 @@ def main():
                 time.sleep(3.0)
 
         if registered:
-            log_audit("BOT_START", details="Mode: Webhook Monitor")
-            logger.info("VPN Bot v3.0 запущен в режиме монитора Webhook.")
+            log_audit("BOT_START", details=f"Mode: Webhook Monitor, v{cfg.version}")
+            logger.info(f"VPN Bot v{cfg.version} запущен в режиме монитора Webhook.")
 
             # В режиме Webhook обновления обрабатывает webapp (uvicorn).
             # Процесс bot.py следит за состоянием и планировщиком при необходимости.
@@ -110,7 +110,7 @@ def main():
     with contextlib.suppress(Exception):
         auto_apply_qos()
 
-    log_audit("BOT_START", details="Mode: Polling")
+    log_audit("BOT_START", details=f"Mode: Polling, v{cfg.version}")
 
     backoff = 5
     max_backoff = 300

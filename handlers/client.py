@@ -118,14 +118,33 @@ def _account_status_text(tg_user_id: int, username: str) -> str:
     ]
     if date_line:
         lines.append(date_line)
+    dev_name = html.escape(cfg.developer_name)
+    dev_url = html.escape(cfg.developer_url, quote=True)
     lines += [
         "",
         "📱 <b>Ваши устройства:</b>",
         dev_lines,
         "────────────────────",
         "Выберите действие или откройте веб-кабинет:",
+        f"🛠 <code>v{html.escape(cfg.version)}</code> · Разработчик: <a href='{dev_url}'>{dev_name}</a>",
     ]
     return "\n".join(lines)
+
+
+def _about_text() -> str:
+    """Формирует карточку информации о версии бота и разработчике."""
+    dev_name = html.escape(cfg.developer_name)
+    dev_url = html.escape(cfg.developer_url, quote=True)
+    return (
+        f"ℹ️ <b>О системе {html.escape(cfg.project_name)}</b>\n"
+        "────────────────────\n"
+        f"📦 Версия бота: <code>v{html.escape(cfg.version)}</code>\n"
+        f"👨‍💻 Разработчик: <a href='{dev_url}'>{dev_name}</a>\n"
+        f"🔗 Ссылка: <a href='{dev_url}'>{dev_url}</a>\n"
+        "📄 Лицензия: <code>AGPL-3.0</code>\n"
+        "────────────────────\n"
+        "<i>Управление AmneziaWG / Xray VPN и WebApp CRM.</i>"
+    )
 
 
 def _get_inline_menu():
@@ -143,6 +162,7 @@ def _get_inline_menu():
         InlineKeyboardButton("🛠 Инструкция", callback_data="client_howto"),
         InlineKeyboardButton("❓ Поддержка", callback_data="client_support"),
     )
+    markup.add(InlineKeyboardButton("ℹ️ О боте", callback_data="client_about"))
     return markup
 
 
@@ -251,6 +271,7 @@ def register(bot: telebot.TeleBot):
             text,
             reply_markup=_get_inline_menu(),
             parse_mode="HTML",
+            disable_web_page_preview=True,
         )
 
     @bot.callback_query_handler(func=lambda c: c.data == "client_back_home")
@@ -272,9 +293,16 @@ def register(bot: telebot.TeleBot):
                 call.message.message_id,
                 reply_markup=_get_inline_menu(),
                 parse_mode="HTML",
+                disable_web_page_preview=True,
             )
         except Exception:
-            bot.send_message(call.message.chat.id, text, reply_markup=_get_inline_menu(), parse_mode="HTML")
+            bot.send_message(
+                call.message.chat.id,
+                text,
+                reply_markup=_get_inline_menu(),
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+            )
 
     # ── Кнопка «👤 Профиль» ──────────────────────────────────────────────────
     @bot.message_handler(func=lambda m: m.text == "👤 Профиль")
@@ -304,6 +332,46 @@ def register(bot: telebot.TeleBot):
             text,
             reply_markup=_get_inline_menu(),
             parse_mode="HTML",
+            disable_web_page_preview=True,
+        )
+
+    @bot.callback_query_handler(func=lambda c: c.data == "client_about")
+    @_gmo
+    @rate_limit(2)
+    def cb_client_about(call):
+        bot.answer_callback_query(call.id)
+        back_markup = InlineKeyboardMarkup()
+        back_markup.add(InlineKeyboardButton("◀️ Назад в кабинет", callback_data="client_back_home"))
+        about = _about_text()
+        try:
+            bot.edit_message_text(
+                about,
+                call.message.chat.id,
+                call.message.message_id,
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+                reply_markup=back_markup,
+            )
+        except Exception:
+            bot.send_message(
+                call.message.chat.id,
+                about,
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+                reply_markup=back_markup,
+            )
+
+    @bot.message_handler(commands=["about"])
+    @_gmo
+    @rate_limit(2)
+    def cmd_about(message):
+        if message.chat.type != "private":
+            return
+        bot.send_message(
+            message.chat.id,
+            _about_text(),
+            parse_mode="HTML",
+            disable_web_page_preview=True,
         )
 
     # ── Кнопка «💳 Оплатить / Продлить» (inline) ─────────────────────────────

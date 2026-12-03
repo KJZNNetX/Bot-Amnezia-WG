@@ -24,6 +24,8 @@ if not os.path.exists(env_path):
 
 load_dotenv(env_path)
 
+BOT_VERSION = "1.0.0"
+
 
 def _require(key: str) -> str:
     val = os.getenv(key)
@@ -34,6 +36,13 @@ def _require(key: str) -> str:
 
 @dataclass(frozen=True)
 class Config:
+    # --- Версия и разработчик ---
+    version: str = BOT_VERSION
+    developer_name: str = field(default_factory=lambda: os.getenv("DEVELOPER_NAME", "StigMary"))
+    developer_url: str = field(
+        default_factory=lambda: os.getenv("DEVELOPER_URL", "https://github.com/StigMary/Bot-Amnezia-WG")
+    )
+
     # --- Секреты ---
     token: str = field(default_factory=lambda: _require("BOT_TOKEN"))
     admin_id: int = field(default_factory=lambda: int(_require("ADMIN_ID")))

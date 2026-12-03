@@ -288,14 +288,17 @@ def register(bot: telebot.TeleBot):
         if open_tickets or waiting_cnt:
             alerts_line = f"\n💬 Тикеты: <b>{open_tickets}</b>  ·  🚪 Зал: <b>{waiting_cnt}</b>"
 
+        dev_name = html.escape(cfg.developer_name)
+        dev_url = html.escape(cfg.developer_url, quote=True)
         dash_text = (
-            f"🛡 <b>{html.escape(cfg.project_name)} · Admin Panel</b>\n"
+            f"🛡 <b>{html.escape(cfg.project_name)} · Admin Panel</b> <code>v{html.escape(cfg.version)}</code>\n"
             "────────────────────\n"
             f"🟢 Онлайн: <b>{online}</b>  |  👥 Всего: <b>{total}</b>"
             f"{alerts_line}\n\n"
             f"📡 <b>Серверы и ноды ({len(cfg.vpn_containers)}):</b>\n"
             f"{nodes_block}\n"
             "────────────────────\n"
+            f"👨‍💻 Разработчик: <a href='{dev_url}'>{dev_name}</a>\n"
             f"🕐 <code>{now_str}</code>"
         )
 
@@ -338,14 +341,27 @@ def register(bot: telebot.TeleBot):
                 chat_id=message.chat.id,
                 menu_button=MenuButtonWebApp(type="web_app", text="Web-Панель", web_app=WebAppInfo(url=app_url))
             )
-        bot.send_message(message.chat.id, dash_text, reply_markup=inline_markup, parse_mode="HTML")
+        bot.send_message(
+            message.chat.id,
+            dash_text,
+            reply_markup=inline_markup,
+            parse_mode="HTML",
+            disable_web_page_preview=True,
+        )
 
     @bot.callback_query_handler(func=lambda c: c.data == "admin_dash_refresh")
     @admin_only_callback
     def cb_admin_dash_refresh(call):
         dash_text, inline_markup, _, _ = _build_admin_dashboard()
         with contextlib.suppress(Exception):
-            bot.edit_message_text(dash_text, call.message.chat.id, call.message.message_id, reply_markup=inline_markup, parse_mode="HTML")
+            bot.edit_message_text(
+                dash_text,
+                call.message.chat.id,
+                call.message.message_id,
+                reply_markup=inline_markup,
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+            )
         bot.answer_callback_query(call.id, "Сводка обновлена 🔄")
 
     @bot.callback_query_handler(func=lambda c: c.data == "admin_backup_db")
@@ -400,7 +416,13 @@ def register(bot: telebot.TeleBot):
     @bot.message_handler(func=lambda m: m.text in ("🔄 Сводка", "📡 Серверы", "🛠 Сервис") and m.from_user.id in getattr(cfg, "admin_ids", [cfg.admin_id]))
     def msg_servers_redirect(message):
         dash_text, inline_markup, reply_markup, app_url = _build_admin_dashboard()
-        bot.send_message(message.chat.id, dash_text, reply_markup=inline_markup, parse_mode="HTML")
+        bot.send_message(
+            message.chat.id,
+            dash_text,
+            reply_markup=inline_markup,
+            parse_mode="HTML",
+            disable_web_page_preview=True,
+        )
 
     @bot.message_handler(commands=["link"])
     @admin_only

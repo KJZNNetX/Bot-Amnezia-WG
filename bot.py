@@ -70,18 +70,27 @@ def main():
     if use_webhook and webhook_base:
         full_webhook = f"{webhook_base}/webhook/telegram"
         webhook_secret = os.getenv("WEBHOOK_SECRET") or None
-        try:
-            current_info = bot.get_webhook_info()
-            if current_info.url != full_webhook:
-                logger.info(f"Обновление Webhook на: {full_webhook}")
-                bot.remove_webhook()
-                time.sleep(0.5)
-                bot.set_webhook(url=full_webhook, max_connections=40, secret_token=webhook_secret)
-            else:
-                if webhook_secret:
+        registered = False
+        for attempt in range(1, 6):
+            try:
+                current_info = bot.get_webhook_info()
+                if current_info.url != full_webhook:
+                    logger.info(f"Обновление Webhook на: {full_webhook} (попытка {attempt})")
+                    bot.remove_webhook()
+                    time.sleep(1.0)
                     bot.set_webhook(url=full_webhook, max_connections=40, secret_token=webhook_secret)
-                logger.info(f"Webhook уже активен: {full_webhook}")
+                else:
+                    if webhook_secret:
+                        bot.set_webhook(url=full_webhook, max_connections=40, secret_token=webhook_secret)
+                    logger.info(f"Webhook уже активен: {full_webhook}")
 
+                registered = True
+                break
+            except Exception as e:
+                logger.warning(f"Ошибка проверки/регистрации Webhook ({e}), попытка {attempt}/5...")
+                time.sleep(3.0)
+
+        if registered:
             log_audit("BOT_START", details="Mode: Webhook Monitor")
             logger.info("VPN Bot v3.0 запущен в режиме монитора Webhook.")
 
@@ -89,8 +98,8 @@ def main():
             # Процесс bot.py следит за состоянием и планировщиком при необходимости.
             while True:
                 time.sleep(60)
-        except Exception as e:
-            logger.error(f"Ошибка регистрации Webhook: {e}. Переход в Polling...")
+        else:
+            logger.error("Не удалось подключить Webhook за 5 попыток. Переход в Polling...")
 
     # Fallback / Ручной режим: Polling с надежным Exponential Backoff
     logger.info("Запуск в режиме Long Polling с защитой от сбоев Telegram...")

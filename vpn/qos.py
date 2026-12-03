@@ -3,11 +3,35 @@ vpn/qos.py — Управление QoS/трафик-контролем (tc/htb/
 """
 import ipaddress
 import shlex
+import re
+import shlex
 import subprocess
 
 from config import cfg, logger
 from database import get_all_users
 from vpn.transport import _SSH_BASE_OPTS, run_vpn_cmd, validate_vpn_ip
+
+_IFACE_RE = re.compile(r"^[a-zA-Z0-9_.-]+$")
+
+
+def _resolve_target_node(server_alias: str):
+    """Находит VPN-контейнер по точному alias или тегу SE/RU без ложного fallback на SE."""
+    if not cfg.vpn_containers:
+        return None
+    if server_alias:
+        target = next((c for c in cfg.vpn_containers if c["alias"] == server_alias), None)
+        if target:
+            return target
+        upper = str(server_alias).upper()
+        for tag in ("RU", "SE"):
+            if tag in upper:
+                tagged = next((c for c in cfg.vpn_containers if tag in c["alias"].upper()), None)
+                if tagged:
+                    return tagged
+        if len(cfg.vpn_containers) == 1:
+            return cfg.vpn_containers[0]
+        return None
+    return cfg.vpn_containers[0]
 
 
 def get_class_id(ip_str: str) -> str:
@@ -47,15 +71,16 @@ def apply_limit(ip: str, speed: str, server_alias: str) -> bool:
         logger.warning(f"apply_limit: невалидная скорость {speed}")
         return False
 
-    target = next((c for c in cfg.vpn_containers if c["alias"] == server_alias), None)
+    target = _resolve_target_node(server_alias)
     if not target:
-        if len(cfg.vpn_containers) == 1 or not server_alias or "RU" in str(server_alias):
-            target = cfg.vpn_containers[0]
-        else:
-            logger.error(f"apply_limit: сервер '{server_alias}' не найден")
-            return False
+        logger.error(f"apply_limit: сервер '{server_alias}' не найден")
+        return False
 
-    iface = target["iface"]
+    raw_iface = str(target.get("iface") or "")
+    if not _IFACE_RE.fullmatch(raw_iface):
+        logger.error(f"apply_limit: невалидный интерфейс '{raw_iface}'")
+        return False
+    iface = shlex.quote(raw_iface)
     class_id = get_class_id(ip)
     hex_ip = "".join(f"{int(o):02x}" for o in ip.split("."))
 

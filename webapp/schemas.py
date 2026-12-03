@@ -1,59 +1,66 @@
 """
 webapp/schemas.py — Pydantic схемы валидации данных для FastAPI эндпоинтов.
 """
-from typing import Optional, List, Dict, Any
-from pydantic import BaseModel
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+
+class LoginPayload(BaseModel):
+    api_key: str = Field(..., min_length=1, max_length=256)
 
 
 class SpeedPayload(BaseModel):
-    speed: str
+    speed: str = Field(..., min_length=1, max_length=16)
 
 
 class RenamePayload(BaseModel):
-    alias: str
+    alias: str = Field(..., min_length=1, max_length=64)
 
 
 class ExtendPayload(BaseModel):
-    days: int = 0
-    date: str = ""
+    days: int = Field(0, ge=-9999, le=3650)
+    date: str = Field("", max_length=20)
     lifetime: bool = False
 
 
 class BindPayload(BaseModel):
-    tg_id: Optional[int] = None
-    target_ip: Optional[str] = None
+    tg_id: int | None = Field(None, gt=0)
+    target_ip: str | None = Field(None, max_length=45)
 
 
 class BulkActionPayload(BaseModel):
-    action: str
-    ips: List[str]
-    data: Dict[str, Any] = {}
+    action: Literal["extend", "delete", "speed", "message"]
+    ips: list[str] = Field(..., min_length=1, max_length=200)
+    data: dict[str, Any] = {}
 
 
 class RegisterPayload(BaseModel):
-    alias: str
-    tg_id: str = ""
-    days: int = 30
+    alias: str = Field(..., min_length=1, max_length=64)
+    tg_id: str = Field("", max_length=32)
+    days: int = Field(30, ge=0, le=3650)
 
 
 class BroadcastPayload(BaseModel):
-    text: str
+    text: str = Field(..., min_length=1, max_length=4000)
 
 
 class TicketReplyPayload(BaseModel):
-    text: str
+    text: str = Field(..., min_length=1, max_length=4000)
 
 
 class CreateUserPayload(BaseModel):
-    alias: str
-    server_name: str
-    server_alias: str
+    alias: str = Field(..., min_length=1, max_length=64)
+    server_name: str = Field(..., min_length=1, max_length=64)
+    server_alias: str = Field(..., min_length=1, max_length=100)
+    days: int = Field(30, ge=0, le=3650)
+    tg_id: int | None = Field(None, gt=0)
 
 
 class ClientRenamePayload(BaseModel):
-    ip: str
-    alias: str
+    ip: str = Field(..., min_length=7, max_length=45)
+    alias: str = Field(..., min_length=1, max_length=64)
 
 
 class ClientTicketPayload(BaseModel):
-    text: str
+    text: str = Field(..., min_length=1, max_length=2000)

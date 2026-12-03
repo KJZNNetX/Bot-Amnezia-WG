@@ -38,6 +38,10 @@ class Config:
     token: str = field(default_factory=lambda: _require("BOT_TOKEN"))
     admin_id: int = field(default_factory=lambda: int(_require("ADMIN_ID")))
     admin_api_key: str = field(default_factory=lambda: os.getenv("ADMIN_API_KEY", ""))
+    backup_encryption_key: str = field(default_factory=lambda: os.getenv("BACKUP_ENCRYPTION_KEY", ""))
+    cf_vless_uuid: str = field(
+        default_factory=lambda: os.getenv("CF_VLESS_UUID", "52f7be11-4e3b-4c26-93ac-de9516788f5e")
+    )
 
     # --- Опциональные: второй (RU) сервер ---
     ru_host: str = field(default_factory=lambda: os.getenv("RU_HOST", ""))

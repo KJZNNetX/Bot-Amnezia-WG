@@ -324,11 +324,9 @@ def register(bot: telebot.TeleBot):
         return dash_text, inline_markup, reply_markup, app_url
 
     def _send_backup_files(chat_id):
-        bot.send_message(chat_id, "📦 Собираю бэкап базы данных...")
-        for path, cap in [(cfg.db_file, "🗄 БД (SQLite)"), (cfg.metrics_file, "📈 Метрики")]:
-            if os.path.exists(path):
-                with open(path, "rb") as f:
-                    bot.send_document(chat_id, f, caption=cap)
+        bot.send_message(chat_id, "📦 Собираю зашифрованный бэкап базы данных...")
+        from tasks import send_backup_archive
+        send_backup_archive(bot, chat_id, "📦 <b>Ручной бэкап</b>")
         log_audit("BACKUP", admin_id=chat_id)
 
     @bot.message_handler(commands=["start"], func=lambda m: m.from_user.id in getattr(cfg, "admin_ids", [cfg.admin_id]))
@@ -364,10 +362,10 @@ def register(bot: telebot.TeleBot):
         with open(url_file, "r", encoding="utf-8") as f:
             url = f.read().strip()
         domain = url.replace("https://", "").split("/")[0]
-        uuid = "52f7be11-4e3b-4c26-93ac-de9516788f5e"
+        uuid = cfg.cf_vless_uuid
         vless_link = f"vless://{uuid}@{domain}:443?type=ws&security=tls&path=%2Fvpn-cf&host={domain}&sni={domain}#SE-Cloudflare-WS"
 
-        qr_file = "/tmp/cf_vpn_qr.png"
+        qr_file = os.path.join(cfg.data_dir, "cf_vpn_qr.png")
         subprocess.run(["qrencode", "-o", qr_file, "-s", "8", vless_link], check=False)
 
         caption = (
@@ -426,7 +424,12 @@ def register(bot: telebot.TeleBot):
             bot.reply_to(message, f"⛔ Основной абонент с IP <code>{target_ip}</code> не найден в БД.", parse_mode="HTML")
             return
         if not target_user["tg_user_id"]:
-            bot.reply_to(message, f"⛔ У абонента <code>{target_ip}</code> ({target_user['alias']}) не привязан TG ID. Сначала привяжите его через <code>/bind</code>.", parse_mode="HTML")
+            bot.reply_to(
+                message,
+                f"⛔ У абонента <code>{target_ip}</code> ({html.escape(str(target_user['alias'] or '—'))}) "
+                "не привязан TG ID. Сначала привяжите его через <code>/bind</code>.",
+                parse_mode="HTML",
+            )
             return
             
         tg_id = target_user["tg_user_id"]
@@ -441,10 +444,10 @@ def register(bot: telebot.TeleBot):
         log_audit("LINK_CONFIGS", target_ip=source_ip, details=f"linked_to={target_ip},tg_id={tg_id}", admin_id=message.from_user.id)
         bot.reply_to(
             message,
-            f"✅ <b>Конфиги успешно объединены!</b>\n\n"
-            f"📱 Конфиг: <b>{src_name}</b> (<code>{source_ip}</code>)\n"
-            f"👤 Привязан к аккаунту: <b>{tgt_name}</b> (<code>{target_ip}</code> | TG ID: <code>{tg_id}</code>)\n"
-            f"📅 Подписка синхронизирована: <code>{target_user['paid_until'] or 'Безлимит'}</code>",
+            "✅ <b>Конфиги успешно объединены!</b>\n\n"
+            f"📱 Конфиг: <b>{html.escape(str(src_name))}</b> (<code>{source_ip}</code>)\n"
+            f"👤 Привязан к аккаунту: <b>{html.escape(str(tgt_name))}</b> (<code>{target_ip}</code> | TG ID: <code>{tg_id}</code>)\n"
+            f"📅 Подписка синхронизирована: <code>{html.escape(str(target_user['paid_until'] or 'Безлимит'))}</code>",
             parse_mode="HTML"
         )
 
@@ -521,9 +524,9 @@ def register(bot: telebot.TeleBot):
         msg = f"🔍 Найдено: {len(results)}\n\n"
         for u in results[:15]:
             flag = "🇸🇪" if "SE" in u["server_alias"] else "🇷🇺"
-            msg += f"{u['online_emoji']} {flag} {u['db_alias']} ({u['ip']})\n"
-        msg += "\n_Подробное управление доступно в Web-панели._"
-        bot.reply_to(message, msg, parse_mode="Markdown")
+            msg += f"{u['online_emoji']} {flag} {html.escape(str(u['db_alias']))} (<code>{html.escape(str(u['ip']))}</code>)\n"
+        msg += "\n<i>Подробное управление доступно в Web-панели.</i>"
+        bot.reply_to(message, msg, parse_mode="HTML")
 
     # ── /widget ───────────────────────────────────────────────────────────────
     @bot.message_handler(commands=["widget"])
@@ -562,9 +565,9 @@ def register(bot: telebot.TeleBot):
         msg = f"🔍 Найдено: {len(results)}\n\n"
         for u in results[:15]:
             flag = "🇸🇪" if "SE" in u["server_alias"] else "🇷🇺"
-            msg += f"{u['online_emoji']} {flag} {u['db_alias']} ({u['ip']})\n"
-        msg += "\n_Подробное управление доступно в Web-панели._"
-        bot.reply_to(message, msg, parse_mode="Markdown")
+            msg += f"{u['online_emoji']} {flag} {html.escape(str(u['db_alias']))} (<code>{html.escape(str(u['ip']))}</code>)\n"
+        msg += "\n<i>Подробное управление доступно в Web-панели.</i>"
+        bot.reply_to(message, msg, parse_mode="HTML")
 
     # ── Inline-обработчики подменю ────────────────────────────────────────────
     @bot.callback_query_handler(func=lambda c: c.data.startswith("menu_"))
@@ -810,12 +813,12 @@ def register(bot: telebot.TeleBot):
         bot.answer_callback_query(call.id)
         bot.send_message(
             call.message.chat.id,
-            f"📊 *Статистика*: {user_stat['db_alias']}\n"
-            f"🌍 IP: `{ip}`\n"
-            f"⏬ Скачано: {user_stat['downloaded']}\n"
-            f"⏫ Отправлено: {user_stat['uploaded']}\n"
-            f"👁 Последний вход: {user_stat['last_seen']}",
-            parse_mode="Markdown",
+            f"📊 <b>Статистика</b>: {html.escape(str(user_stat['db_alias']))}\n"
+            f"🌍 IP: <code>{html.escape(str(ip))}</code>\n"
+            f"⏬ Скачано: {html.escape(str(user_stat['downloaded']))}\n"
+            f"⏫ Отправлено: {html.escape(str(user_stat['uploaded']))}\n"
+            f"👁 Последний вход: {html.escape(str(user_stat['last_seen']))}",
+            parse_mode="HTML",
         )
 
     # ── #4: Экран подтверждения рестарта ─────────────────────────────────────
@@ -860,6 +863,11 @@ def register(bot: telebot.TeleBot):
             ru = next((c for c in cfg.vpn_containers if "RU" in c["alias"]), None)
             if ru:
                 try:
+                    ssh_target = (
+                        f"{ru['user']}@{ru['host']}"
+                        if ru.get("user") and "@" not in str(ru["host"])
+                        else ru["host"]
+                    )
                     subprocess.run(
                         [
                             "ssh",
@@ -869,7 +877,7 @@ def register(bot: telebot.TeleBot):
                             "StrictHostKeyChecking=yes",
                             "-o",
                             f"UserKnownHostsFile={os.path.expanduser('~/.ssh/known_hosts')}",
-                            ru["host"],
+                            ssh_target,
                             "sudo",
                             "docker",
                             "restart",

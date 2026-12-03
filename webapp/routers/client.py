@@ -7,14 +7,14 @@ webapp/routers/client.py — Безопасный клиентский API дл�
 - реквизиты оплаты и загрузка фото чека с пересылкой админу в Telegram
 - просмотр и отправка сообщений в тикет поддержки
 """
-from datetime import datetime
 import html
 import io
 import json
+from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 import telebot
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from config import cfg, logger
@@ -27,9 +27,9 @@ from database import (
     log_audit,
     update_user_field,
 )
-from vpn_engine import sanitize_alias
+from vpn_engine import sanitize_alias, validate_vpn_ip
 from webapp.auth import require_client
-from webapp.metrics import _async_vpn_stats
+from webapp.metrics import _async_vpn_stats, invalidate_cache
 from webapp.schemas import ClientRenamePayload, ClientTicketPayload
 
 router = APIRouter(tags=["client"])
@@ -43,6 +43,23 @@ _ALLOWED_RECEIPT_TYPES = {
     "image/heic",
     "application/pdf",
 }
+
+
+def _has_valid_receipt_signature(raw: bytes) -> str | None:
+    """Проверяет magic bytes файла чека и возвращает 'pdf' или 'image', либо None."""
+    if raw.startswith(b"%PDF-"):
+        return "pdf"
+    if raw.startswith(b"\xff\xd8\xff"):
+        return "image"
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image"
+    if raw[:6] in (b"GIF87a", b"GIF89a"):
+        return "image"
+    if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return "image"
+    if len(raw) >= 12 and raw[4:8] == b"ftyp" and raw[8:12] in (b"heic", b"heix", b"hevc", b"mif1", b"msf1"):
+        return "image"
+    return None
 
 
 def _server_display_label(proto: str) -> str:
@@ -212,15 +229,20 @@ async def client_profile(client: dict = Depends(require_client)):
 @router.post("/api/client/device/rename")
 async def client_rename_device(payload: ClientRenamePayload, client: dict = Depends(require_client)):
     """Переименовывает устройство, принадлежащее текущему клиенту."""
+    clean_ip = payload.ip.strip()
+    if not validate_vpn_ip(clean_ip):
+        raise HTTPException(status_code=400, detail="Некорректный IP устройства")
+
     uid = int(client["id"])
     devices = get_devices_by_tg_id(uid)
     owned_ips = {d["ip_address"] for d in devices}
-    if payload.ip not in owned_ips:
+    if clean_ip not in owned_ips:
         raise HTTPException(status_code=403, detail="Устройство не принадлежит вашему аккаунту")
 
     clean_name = sanitize_alias(payload.alias)
-    update_user_field(payload.ip, "client_alias", clean_name)
-    log_audit("CLIENT_RENAME", target_ip=payload.ip, details=f"new_client_alias={clean_name},via=webapp", admin_id=uid)
+    update_user_field(clean_ip, "client_alias", clean_name)
+    invalidate_cache(["users", "vpn_stats"])
+    log_audit("CLIENT_RENAME", target_ip=clean_ip, details=f"new_client_alias={clean_name},via=webapp", admin_id=uid)
     return {"ok": True, "name": clean_name}
 
 
@@ -236,11 +258,15 @@ async def client_upload_receipt(file: UploadFile = File(...), client: dict = Dep
     if ctype and ctype not in _ALLOWED_RECEIPT_TYPES and not ctype.startswith("image/"):
         raise HTTPException(status_code=400, detail="Загрузите фото, скриншот или PDF-файл чека")
 
-    raw = await file.read()
+    raw = await file.read(_MAX_RECEIPT_BYTES + 1)
     if not raw:
         raise HTTPException(status_code=400, detail="Файл пустой")
     if len(raw) > _MAX_RECEIPT_BYTES:
         raise HTTPException(status_code=400, detail="Файл слишком большой (максимум 10 МБ)")
+
+    sig_kind = _has_valid_receipt_signature(raw)
+    if not sig_kind:
+        raise HTTPException(status_code=400, detail="Недопустимый формат файла. Загрузите PNG, JPEG, WEBP, HEIC или PDF")
 
     full_name, username = _client_display_name(client)
     sub = _build_subscription_info(devices)
@@ -265,14 +291,14 @@ async def client_upload_receipt(file: UploadFile = File(...), client: dict = Dep
     try:
         bot = telebot.TeleBot(cfg.token)
         bio = io.BytesIO(raw)
-        bio.name = file.filename or ("receipt.pdf" if ctype == "application/pdf" else "receipt.jpg")
-        if ctype == "application/pdf":
+        bio.name = file.filename or ("receipt.pdf" if sig_kind == "pdf" else "receipt.jpg")
+        if sig_kind == "pdf":
             bot.send_document(cfg.admin_id, bio, caption=caption, reply_markup=markup, parse_mode="HTML")
         else:
             bot.send_photo(cfg.admin_id, bio, caption=caption, reply_markup=markup, parse_mode="HTML")
     except Exception as e:
         logger.error(f"Ошибка пересылки чека из Mini App (uid={uid}): {e}")
-        raise HTTPException(status_code=500, detail="Не удалось отправить чек администратору")
+        raise HTTPException(status_code=500, detail="Не удалось отправить чек администратору") from None
 
     log_audit("CHECK_SENT", details=f"tg_id={uid},devices={dev_count},via=webapp")
     return {"ok": True, "msg": "Чек отправлен администратору на проверку"}

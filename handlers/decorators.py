@@ -3,6 +3,7 @@ handlers/decorators.py — Декораторы безопасности.
 admin_only, admin_only_callback, group_member_only, rate_limit.
 """
 
+import contextlib
 import time
 from collections import defaultdict
 from functools import wraps
@@ -16,6 +17,19 @@ _rate_limits: dict = defaultdict(float)
 # Кэш проверок участия в группе: {uid: (is_member, expires_ts)}
 _group_member_cache: dict = {}
 _GROUP_CACHE_TTL = 300  # 5 минут
+_MAX_CACHE_ENTRIES = 2000
+
+
+def _prune_cache(cache: dict, max_size: int = _MAX_CACHE_ENTRIES) -> None:
+    """Удаляет устаревшие записи, чтобы кэши не росли бесконечно."""
+    if len(cache) <= max_size:
+        return
+    now = time.time()
+    expired = [k for k, v in cache.items() if (isinstance(v, tuple) and v[1] <= now) or (isinstance(v, float) and now - v > 3600)]
+    for k in expired:
+        cache.pop(k, None)
+    if len(cache) > max_size:
+        cache.clear()
 
 
 # ─── Admin ───────────────────────────────────────────────────────────────────
@@ -55,23 +69,20 @@ def admin_only_callback(func):
 def group_member_only(bot: telebot.TeleBot):
     """
     Фабрика декоратора: проверяет, что пользователь состоит в закрытой группе.
-    Использование:
-        @group_member_only(bot)
-        def handler(message): ...
+    Поддерживает как Message, так и CallbackQuery.
     """
 
     def decorator(func):
         @wraps(func)
-        def wrapper(message: telebot.types.Message, *args, **kwargs):
+        def wrapper(message_or_call, *args, **kwargs):
+            is_callback = hasattr(message_or_call, "data")
             if cfg.group_chat_id == 0:
-                # Если GROUP_CHAT_ID не задан — пропускаем проверку
                 logger.warning("GROUP_CHAT_ID не задан, проверка группы пропущена.")
-                return func(message, *args, **kwargs)
+                return func(message_or_call, *args, **kwargs)
 
-            uid = message.from_user.id
-            # Админ всегда проходит
+            uid = message_or_call.from_user.id
             if uid in cfg.admin_ids:
-                return func(message, *args, **kwargs)
+                return func(message_or_call, *args, **kwargs)
 
             now = time.time()
             cached = _group_member_cache.get(uid)
@@ -85,18 +96,20 @@ def group_member_only(bot: telebot.TeleBot):
                         is_member = True
                 except Exception as e:
                     logger.warning(f"group_member_only: ошибка проверки uid={uid}: {e}")
-                # Кэшируем только положительный результат надолго,
-                # отказ — на короткий промежуток (вдруг пользователь только-только вступил).
                 ttl = _GROUP_CACHE_TTL if is_member else 30
+                _prune_cache(_group_member_cache)
                 _group_member_cache[uid] = (is_member, now + ttl)
 
             if is_member:
-                return func(message, *args, **kwargs)
+                return func(message_or_call, *args, **kwargs)
+
+            deny_text = "⛔ Доступ запрещён.\nВы не состоите в закрытой группе."
+            if is_callback:
+                with contextlib.suppress(Exception):
+                    bot.answer_callback_query(message_or_call.id, deny_text, show_alert=True)
             else:
-                bot.reply_to(
-                    message,
-                    "⛔ Доступ запрещён.\nВы не состоите в закрытой группе.",
-                )
+                with contextlib.suppress(Exception):
+                    bot.reply_to(message_or_call, deny_text)
 
         return wrapper
 
@@ -116,7 +129,11 @@ def rate_limit(seconds: int = 3):
             key = f"{func.__name__}:{uid}"
             now = time.time()
             if now - _rate_limits[key] < seconds:
+                if hasattr(message_or_call, "data"):
+                    with contextlib.suppress(Exception):
+                        message_or_call.bot.answer_callback_query(message_or_call.id)
                 return
+            _prune_cache(_rate_limits)
             _rate_limits[key] = now
             return func(message_or_call, *args, **kwargs)
 

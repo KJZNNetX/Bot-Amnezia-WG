@@ -1,7 +1,8 @@
 """
-webapp/routers/dashboard.py — Роутер для дашборда, карточек серверов, сетевого пинга, ru_monitor и графиков истории.
+webapp/routers/dashboard.py — Роутер для дашборда, карточек серверов, сетевого пинга и графиков истории.
 """
 import asyncio
+
 from fastapi import APIRouter, Depends
 
 from config import cfg
@@ -9,7 +10,6 @@ from database import get_all_users, get_server_history
 from vpn_engine import (
     get_node_metrics,
     get_node_ping,
-    get_ru_monitor_data,
     get_server_monitor_data,
 )
 from webapp.auth import require_admin
@@ -22,31 +22,64 @@ from webapp.metrics import (
 router = APIRouter(tags=["dashboard"])
 
 
+def _is_se_node(cont: dict) -> bool:
+    alias = (cont.get("alias") or "").upper()
+    cid = (cont.get("id") or "").upper()
+    return "SE" in alias.split() or "🇸🇪" in (cont.get("alias") or "") or cid == "SE" or "SE" in cid
+
+
+def _is_ru_node(cont: dict) -> bool:
+    alias = (cont.get("alias") or "").upper()
+    cid = (cont.get("id") or "").upper()
+    return "RU" in alias.split() or "🇷🇺" in (cont.get("alias") or "") or cid == "RU" or "RU" in cid
+
+
+def _node_metrics_sync(cont: dict | None):
+    if not cont:
+        return None
+    if cont.get("host") == "local":
+        return get_local_ru_metrics()
+    return get_node_metrics(cont)
+
+
+def _format_summary_node(m: dict | None) -> dict:
+    return {
+        "cpu": m["cpu"] if m else None,
+        "ram": m["ram"] if m else None,
+        "disk": m["disk"] if m else None,
+        "uptime": m["uptime"] if m else None,
+        "online": bool(m),
+    }
+
+
 @router.get("/api/dashboard")
 async def dashboard(admin=Depends(require_admin)):
-    stats, se = await asyncio.gather(_async_vpn_stats(), _async_se_metrics())
+    loop = asyncio.get_event_loop()
+    se_cont = next((c for c in cfg.vpn_containers if _is_se_node(c)), None)
+    ru_cont = next((c for c in cfg.vpn_containers if _is_ru_node(c)), None)
+
+    stats = await _async_vpn_stats()
     all_users = get_all_users()
     online = sum(1 for u in stats if u.get("online_emoji") in ("🟢", "🟡"))
     total = len(all_users) if all_users else len(stats)
-    ru = get_local_ru_metrics()
+
+    if se_cont:
+        se = await loop.run_in_executor(None, _node_metrics_sync, se_cont)
+    else:
+        se = await _async_se_metrics()
+
+    if ru_cont:
+        ru = await loop.run_in_executor(None, _node_metrics_sync, ru_cont)
+    elif not se_cont or se_cont.get("host") != "local":
+        ru = get_local_ru_metrics()
+    else:
+        ru = None
 
     return {
         "online": online,
         "total": total,
-        "se": {
-            "cpu": se["cpu"] if se else None,
-            "ram": se["ram"] if se else None,
-            "disk": se["disk"] if se else None,
-            "uptime": se["uptime"] if se else None,
-            "online": bool(se),
-        },
-        "ru": {
-            "cpu": ru["cpu"] if ru else None,
-            "ram": ru["ram"] if ru else None,
-            "disk": ru["disk"] if ru else None,
-            "uptime": ru["uptime"] if ru else None,
-            "online": bool(ru),
-        },
+        "se": _format_summary_node(se),
+        "ru": _format_summary_node(ru),
     }
 
 
@@ -56,7 +89,11 @@ async def servers(admin=Depends(require_admin)):
 
     def _fetch_nodes():
         res = []
-        if cfg.se_host:
+        has_se_container = any(
+            _is_se_node(c) or (cfg.se_host and c.get("host") == cfg.se_host)
+            for c in cfg.vpn_containers
+        )
+        if cfg.se_host and not has_se_container:
             se_node = {
                 "id": "SE",
                 "name": "🇸🇪 SE Server (Main)",
@@ -86,7 +123,7 @@ async def servers(admin=Depends(require_admin)):
             })
 
         for c in cfg.vpn_containers:
-            m = get_node_metrics(c)
+            m = _node_metrics_sync(c)
             alias = c.get("alias", "Server")
             c_id = c.get("id") or ("RU" if "RU" in alias.upper() else alias)
             res.append({
@@ -109,8 +146,8 @@ async def servers(admin=Depends(require_admin)):
         return res
 
     nodes_data = await loop.run_in_executor(None, _fetch_nodes)
-    se_data = next((n for n in nodes_data if "SE" in n["name"]), nodes_data[0] if nodes_data else None)
-    ru_data = next((n for n in nodes_data if "RU" in n["name"]), nodes_data[1] if len(nodes_data) > 1 else None)
+    se_data = next((n for n in nodes_data if "SE" in n["name"].upper()), nodes_data[0] if nodes_data else None)
+    ru_data = next((n for n in nodes_data if "RU" in n["name"].upper()), nodes_data[1] if len(nodes_data) > 1 else None)
     return {
         "servers": nodes_data,
         "se": se_data,
@@ -140,25 +177,24 @@ async def ping(server: str = "", admin=Depends(require_admin)):
 @router.get("/api/ru_monitor")
 async def ru_monitor(admin=Depends(require_admin)):
     """Возвращает данные мониторинга RU: статус Xray, активные клиенты, топ, события."""
-    data = get_server_monitor_data("RU")
-    return data
+    return get_server_monitor_data("RU")
 
 
 @router.get("/api/server/{side}/monitor")
 async def server_monitor(side: str, admin=Depends(require_admin)):
     """Универсальный мониторинг любого сервера (SE, RU, Node N): статус Xray/служб, активные клиенты, топ."""
-    data = get_server_monitor_data(side)
-    return data
+    return get_server_monitor_data(side)
 
 
 @router.get("/api/server/{side}/history")
 async def server_history(side: str, hours: int = 24, admin=Depends(require_admin)):
-    history = get_server_history(side, hours)
+    safe_hours = max(1, min(hours, 168))
+    history = get_server_history(side, safe_hours)
     if not history:
         matched = next(
             (c["alias"] for c in cfg.vpn_containers if side.upper() in c["alias"].upper() or c.get("id") == side),
             None,
         )
         if matched:
-            history = get_server_history(matched, hours)
+            history = get_server_history(matched, safe_hours)
     return history

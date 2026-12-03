@@ -134,6 +134,7 @@
 
         <div class="filter-tabs" id="audit-filter-tabs">
             <div class="filter-tab active" onclick="setAuditFilter('all', this)">Все</div>
+            <div class="filter-tab" onclick="setAuditFilter('AUTH', this)">🔐 Вход</div>
             <div class="filter-tab" onclick="setAuditFilter('SET_SPEED', this)">⚡ Скорость</div>
             <div class="filter-tab" onclick="setAuditFilter('EXTEND', this)">📅 Оплата</div>
             <div class="filter-tab" onclick="setAuditFilter('DELETE_PEER', this)">🗑 Удаления</div>
@@ -207,6 +208,7 @@
                 <button class="btn btn-secondary" onclick="downloadCsv()">📊 Экспорт CSV</button>
             </div>
             <button class="btn btn-outline" onclick="downloadBackup()">💾 Скачать бэкап БД (.db)</button>
+            <button id="btn-logout-session" class="btn btn-danger" style="display:none; margin-top:8px;" onclick="logoutSession()">🚪 Выйти из веб-сессии</button>
         </div>
     </div>
 
@@ -513,6 +515,19 @@
         <button class="btn btn-primary" onclick="submitQuickBind()">✅ Привязать аккаунт</button>
     </div>
 
+    <!-- Admin Login Modal (for standalone browser access outside Telegram) -->
+    <div id="auth-login-modal" class="modal" style="z-index:10000; max-height:420px;">
+        <div style="text-align:center; margin-bottom:14px;">
+            <div style="font-size:34px; margin-bottom:6px;">🔐</div>
+            <h3 style="margin:0;">Вход в KJZNNETx Admin</h3>
+            <div style="font-size:12px; color:var(--text-muted); margin-top:4px;">Введите ADMIN_API_KEY для открытия защищённой сессии</div>
+        </div>
+        <input type="password" id="auth-api-key-input" class="form-control" placeholder="API ключ администратора" autocomplete="current-password"
+            onkeydown="if(event.key==='Enter'){event.preventDefault(); submitApiKeyLogin();}" style="margin-bottom:10px;">
+        <div id="auth-login-error" style="color:var(--danger); font-size:12px; margin-bottom:10px; display:none;"></div>
+        <button id="auth-login-btn" class="btn btn-primary" onclick="submitApiKeyLogin()">Войти</button>
+    </div>
+
     <!-- Universal In-App Alert / Confirm Modal -->
     <div id="app-dialog-modal" class="modal" style="z-index:9999; max-height:420px;">
         <h3 id="app-dialog-title" style="margin-bottom:10px; text-align:center;">Уведомление</h3>
@@ -522,13 +537,94 @@
 
     <script>
         function escapeHtml(str) {
-            if (!str) return '';
+            if (str === null || str === undefined) return '';
             return String(str)
                 .replace(/&/g, '&amp;')
                 .replace(/</g, '&lt;')
                 .replace(/>/g, '&gt;')
                 .replace(/"/g, '&quot;')
                 .replace(/'/g, '&#39;');
+        }
+
+        let _isAuthenticated = false;
+        let _authType = '';
+
+        function showLoginModal(errText = '') {
+            _isAuthenticated = false;
+            const errEl = document.getElementById('auth-login-error');
+            if (errEl) {
+                errEl.textContent = errText;
+                errEl.style.display = errText ? 'block' : 'none';
+            }
+            const modal = document.getElementById('auth-login-modal');
+            if (modal) modal.classList.add('active');
+            document.getElementById('modal-overlay').classList.add('active');
+            setTimeout(() => {
+                const inp = document.getElementById('auth-api-key-input');
+                if (inp) inp.focus();
+            }, 80);
+        }
+
+        function hideLoginModal() {
+            const modal = document.getElementById('auth-login-modal');
+            if (modal) modal.classList.remove('active');
+            if (!document.querySelector('.modal.active:not(#auth-login-modal)')) {
+                document.getElementById('modal-overlay').classList.remove('active');
+            }
+        }
+
+        async function submitApiKeyLogin() {
+            const inp = document.getElementById('auth-api-key-input');
+            const btn = document.getElementById('auth-login-btn');
+            const errEl = document.getElementById('auth-login-error');
+            const key = (inp ? inp.value : '').trim();
+            if (!key) {
+                errEl.textContent = 'Введите API-ключ';
+                errEl.style.display = 'block';
+                return;
+            }
+            btn.disabled = true;
+            btn.textContent = 'Проверка...';
+            errEl.style.display = 'none';
+            try {
+                const res = await fetch('/api/auth/login', {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ api_key: key }),
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    errEl.textContent = data.detail || 'Ошибка входа';
+                    errEl.style.display = 'block';
+                    return;
+                }
+                if (inp) inp.value = '';
+                _isAuthenticated = true;
+                _authType = 'session';
+                const logoutBtn = document.getElementById('btn-logout-session');
+                if (logoutBtn) logoutBtn.style.display = 'block';
+                hideLoginModal();
+                switchPage(activeTab || 'dashboard', document.querySelector('.tab-bar .tab-btn.active'));
+                refreshCommsBadges();
+            } catch (e) {
+                errEl.textContent = 'Ошибка соединения с сервером';
+                errEl.style.display = 'block';
+            } finally {
+                btn.disabled = false;
+                btn.textContent = 'Войти';
+            }
+        }
+
+        async function logoutSession() {
+            try {
+                await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+            } catch (_) {}
+            _isAuthenticated = false;
+            _authType = '';
+            const logoutBtn = document.getElementById('btn-logout-session');
+            if (logoutBtn) logoutBtn.style.display = 'none';
+            showLoginModal('Вы вышли из сессии');
         }
 
         function showToast(msg, type = 'info') {
@@ -590,8 +686,11 @@
         }
 
         const _urlParams = new URLSearchParams(window.location.search);
-        const _apiKeyParam = _urlParams.get('api_key') || localStorage.getItem('vpn_api_key') || '';
-        if (_apiKeyParam) localStorage.setItem('vpn_api_key', _apiKeyParam);
+        const _legacyUrlApiKey = _urlParams.get('api_key') || '';
+        try { localStorage.removeItem('vpn_api_key'); } catch(_) {}
+        if (_legacyUrlApiKey && window.history && window.history.replaceState) {
+            window.history.replaceState({}, document.title, window.location.pathname + window.location.hash);
+        }
 
         const tg = (window.Telegram && window.Telegram.WebApp) ? window.Telegram.WebApp : {
             initData: '',
@@ -618,20 +717,23 @@
 
         const API_BASE = '/api';
         async function apiCall(endpoint, method = 'GET', body = null) {
-            const apiKey = localStorage.getItem('vpn_api_key') || _urlParams.get('api_key') || '';
             const headers = {};
-            if (apiKey) headers['X-API-Key'] = apiKey;
             if (tg.initData) headers['X-Telegram-Init-Data'] = tg.initData;
             if (body) headers['Content-Type'] = 'application/json';
 
             const res = await fetch(`${API_BASE}${endpoint}`, {
                 method,
+                credentials: 'same-origin',
                 headers,
                 body: body ? JSON.stringify(body) : null,
             });
             if (!res.ok) {
                 if (res.status === 401 || res.status === 403) {
-                    appAlert('Доступ запрещен. Вы не администратор.');
+                    if (!tg.initData) {
+                        showLoginModal('Сессия истекла или требуется авторизация');
+                    } else {
+                        appAlert('Доступ запрещен. Вы не администратор.');
+                    }
                     return null;
                 }
                 let errMsg = `HTTP ${res.status}`;
@@ -685,6 +787,10 @@
         });
 
         function switchPage(pageId, btn) {
+            if (!_isAuthenticated && !tg.initData) {
+                showLoginModal();
+                return;
+            }
             document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
             document.getElementById(`page-${pageId}`).classList.add('active');
             document.querySelectorAll('.tab-bar .tab-btn').forEach(b => b.classList.remove('active'));
@@ -748,7 +854,10 @@
         }
 
         function closeAllModals() {
-            document.querySelectorAll('.modal').forEach(m => m.classList.remove('active'));
+            if (!_isAuthenticated && !tg.initData) {
+                return;
+            }
+            document.querySelectorAll('.modal:not(#auth-login-modal)').forEach(m => m.classList.remove('active'));
             document.getElementById('modal-overlay').classList.remove('active');
             document.body.style.overflow = '';
             currentUserIp = null;
@@ -867,7 +976,7 @@
                         }
 
                         return `
-                            <div class="card clickable" onclick="openServerModal('${encodeURIComponent(sId)}', '${escapeHtml(sAlias)}')">
+                            <div class="card clickable" onclick="openServerModal('${encodeURIComponent(sId)}', decodeURIComponent('${encodeURIComponent(sAlias)}'))">
                                 <div class="card-header">
                                     <div style="display:flex; align-items:center; gap:9px;">
                                         <span class="pulse-dot ${isOnline ? '' : 'off'}"></span>
@@ -1005,17 +1114,30 @@
                 else if (u.online_emoji === '🔴') dotCls = 'off';
 
                 let badgeClass = 'item-badge';
-                if (u.paid_until) {
-                    const diffDays = (new Date(u.paid_until) - new Date()) / (1000 * 3600 * 24);
-                    if (diffDays < 0) badgeClass += ' badge-danger';
-                    else if (diffDays <= 3) badgeClass += ' badge-warning';
+                if (u.paid_display && u.paid_display.includes('Бессрочно')) {
+                    // lifetime — neutral badge
+                } else if (u.paid_until) {
+                    const expDate = new Date(u.paid_until);
+                    if (expDate.getFullYear() < 2099) {
+                        const diffDays = (expDate - new Date()) / (1000 * 3600 * 24);
+                        if (diffDays < 0) badgeClass += ' badge-danger';
+                        else if (diffDays <= 3) badgeClass += ' badge-warning';
+                    }
                 } else {
                     badgeClass += ' badge-danger';
                 }
 
-                const clickAction = bulkMode ? `toggleBulkSelect('${escapeHtml(u.ip)}', event)` : `openUserModal('${escapeHtml(u.ip)}', '${escapeHtml(u.server || '')}')`;
-                const checkHtml = bulkMode ? `<div class="bulk-checkbox-container" style="display:flex"><input type="checkbox" class="bulk-checkbox" ${selectedIps.has(u.ip) ? 'checked' : ''} onclick="event.stopPropagation(); toggleBulkSelect('${escapeHtml(u.ip)}', event)"></div>` : '';
-                const renameBtnHtml = bulkMode ? '' : `<span onclick="event.stopPropagation(); quickRename('${escapeHtml(u.ip)}')" title="Переименовать" style="cursor:pointer; opacity:0.5; font-size:13px;">✏️</span>`;
+                const ipEnc = encodeURIComponent(u.ip || '');
+                const srvEnc = encodeURIComponent(u.server || '');
+                const clickAction = bulkMode
+                    ? `toggleBulkSelect(decodeURIComponent('${ipEnc}'), event)`
+                    : `openUserModal(decodeURIComponent('${ipEnc}'), decodeURIComponent('${srvEnc}'))`;
+                const checkHtml = bulkMode
+                    ? `<div class="bulk-checkbox-container" style="display:flex"><input type="checkbox" class="bulk-checkbox" ${selectedIps.has(u.ip) ? 'checked' : ''} onclick="event.stopPropagation(); toggleBulkSelect(decodeURIComponent('${ipEnc}'), event)"></div>`
+                    : '';
+                const renameBtnHtml = bulkMode
+                    ? ''
+                    : `<span onclick="event.stopPropagation(); quickRename(decodeURIComponent('${ipEnc}'), decodeURIComponent('${srvEnc}'))" title="Переименовать" style="cursor:pointer; opacity:0.5; font-size:13px;">✏️</span>`;
 
                 return `
                     <div class="list-item" onclick="${clickAction}">
@@ -1268,8 +1390,8 @@
             }
         }
 
-        async function quickRename(ip) {
-            await openUserModal(ip, '');
+        async function quickRename(ip, server = '') {
+            await openUserModal(ip, server);
             startRename();
         }
 
@@ -1415,9 +1537,12 @@
                 listEl.innerHTML = '<div style="font-size:12px; color:var(--text-muted);">Нет данных о службах</div>';
                 return;
             }
+            const sideEnc = encodeURIComponent(side);
             listEl.innerHTML = res.services.map(s => {
                 const isRun = s.status === 'running' || s.status === 'active';
-                const btn = s.action ? `<button class="btn btn-secondary btn-sm" onclick="doServiceRestart('${escapeHtml(side)}', '${escapeHtml(s.action)}', '${escapeHtml(s.name)}', this)">${escapeHtml(s.action_label || '🔄 Рестарт')}</button>` : '';
+                const actionEnc = encodeURIComponent(s.action || '');
+                const nameEnc = encodeURIComponent(s.name || '');
+                const btn = s.action ? `<button class="btn btn-secondary btn-sm" onclick="doServiceRestart(decodeURIComponent('${sideEnc}'), decodeURIComponent('${actionEnc}'), decodeURIComponent('${nameEnc}'), this)">${escapeHtml(s.action_label || '🔄 Рестарт')}</button>` : '';
                 return `
                     <div style="display:flex; justify-content:space-between; align-items:center; background:var(--surface-subtle); padding:9px 12px; border-radius:10px; border:1px solid var(--border-hairline);">
                         <div style="display:flex; align-items:center; gap:9px;">
@@ -1721,27 +1846,31 @@
                 html += `<div style="font-size:13px; font-weight:600; margin-bottom:8px;">📱 Ожидают в Telegram (${tgPending.length})</div>`;
                 html += tgPending.map(u => {
                     const uname = u.username ? `<span style="color:var(--accent);">${escapeHtml(u.username)}</span>` : '<span style="color:var(--text-muted);">без @username</span>';
-                    const safeName = escapeHtml(u.first_name || 'Без имени').replace(/'/g, "\\'");
+                    const nameEnc = encodeURIComponent(u.first_name || 'Без имени');
+                    const tgUid = Number(u.tg_user_id) || 0;
                     return `
                         <div class="list-item" style="cursor:default;">
                             <div class="item-content">
                                 <div class="item-title">👤 ${escapeHtml(u.first_name || 'Без имени')} (${uname})</div>
-                                <div class="item-sub">TG ID: ${u.tg_user_id}</div>
+                                <div class="item-sub">TG ID: ${tgUid}</div>
                             </div>
-                            <button class="btn btn-primary btn-sm" onclick="openQuickBindModal(${u.tg_user_id}, '${safeName}')">🔗 Привязать</button>
+                            <button class="btn btn-primary btn-sm" onclick="openQuickBindModal(${tgUid}, decodeURIComponent('${nameEnc}'))">🔗 Привязать</button>
                         </div>`;
                 }).join('');
             }
             if (peerPending.length) {
                 html += `<div style="font-size:13px; font-weight:600; margin:14px 0 8px;">🔌 Неопознанные пиры (${peerPending.length})</div>`;
-                html += peerPending.map(u => `
-                    <div class="list-item" onclick="openRegisterModal('${escapeHtml(u.ip)}')">
+                html += peerPending.map(u => {
+                    const ipEnc = encodeURIComponent(u.ip || '');
+                    return `
+                    <div class="list-item" onclick="openRegisterModal(decodeURIComponent('${ipEnc}'))">
                         <div class="item-content">
-                            <div class="item-title">${u.online_emoji} ${escapeHtml(u.ip)}</div>
+                            <div class="item-title">${escapeHtml(u.online_emoji)} ${escapeHtml(u.ip)}</div>
                             <div class="item-sub">${escapeHtml(u.server)} · ↓${escapeHtml(u.downloaded)}</div>
                         </div>
                         <button class="btn btn-outline btn-sm">Регистрация</button>
-                    </div>`).join('');
+                    </div>`;
+                }).join('');
             }
             box.innerHTML = html;
         }
@@ -1894,7 +2023,7 @@
                 <div class="list-item" style="cursor:default;">
                     <div class="item-content">
                         <div class="item-title"><span>${escapeHtml(a.icon)}</span><span>${escapeHtml(a.name)}</span></div>
-                        <div class="item-sub">${escapeHtml(a.ts)}${a.ip ? ' · ' + escapeHtml(a.ip) : ''}${a.details ? ' · ' + escapeHtml(a.details) : ''}</div>
+                        <div class="item-sub">${escapeHtml(a.ts)}${a.ip ? ' · ' + escapeHtml(a.ip) : ''}${a.details ? ' · ' + escapeHtml(a.details) : ''}${a.admin_id ? ' · 👤 ' + escapeHtml(a.admin_id) : ''}</div>
                     </div>
                 </div>
             `).join('');
@@ -1931,12 +2060,10 @@
         }
 
         async function downloadFile(endpoint, filename) {
-            const apiKey = localStorage.getItem('vpn_api_key') || _urlParams.get('api_key') || '';
             const headers = {};
-            if (apiKey) headers['X-API-Key'] = apiKey;
             if (tg.initData) headers['X-Telegram-Init-Data'] = tg.initData;
             try {
-                const res = await fetch(API_BASE + endpoint, { headers });
+                const res = await fetch(API_BASE + endpoint, { headers, credentials: 'same-origin' });
                 if (!res.ok) { showToast('Ошибка скачивания: ' + res.status, 'error'); return; }
                 const blob = await res.blob();
                 const url = window.URL.createObjectURL(blob);
@@ -2102,7 +2229,8 @@
                 content.style.display = 'none';
                 empty.style.display = 'none';
                 try {
-                    const res = await apiCall(`/user/${currentUserIp}/config/regenerate`, 'POST');
+                    const srvParam = currentUserServer ? `?server=${encodeURIComponent(currentUserServer)}` : '';
+                    const res = await apiCall(`/user/${currentUserIp}/config/regenerate${srvParam}`, 'POST');
                     loading.style.display = 'none';
                     if (res && res.ok && res.conf) {
                         currentConfigText = res.conf;
@@ -2111,6 +2239,7 @@
                         document.getElementById('config-vpn-text').value = res.link || '';
                         currentQrConf = res.qr_conf || '';
                         currentQrLink = res.qr_link || '';
+                        document.getElementById('config-qr-img').src = currentQrConf || currentQrLink || '';
                         switchConfigTab('conf');
                         content.style.display = 'block';
                         haptic('success');
@@ -2126,8 +2255,53 @@
         }
 
         // ─── Init & Background Refresh ───────────────────────────────────────
-        switchPage('dashboard', document.querySelector('.tab-bar .tab-btn.active'));
+        async function bootstrapAuth() {
+            if (_legacyUrlApiKey && !tg.initData) {
+                try {
+                    const loginRes = await fetch('/api/auth/login', {
+                        method: 'POST',
+                        credentials: 'same-origin',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ api_key: _legacyUrlApiKey }),
+                    });
+                    if (loginRes.ok) {
+                        _isAuthenticated = true;
+                        _authType = 'session';
+                    }
+                } catch (_) {}
+            }
+
+            if (tg.initData) {
+                _isAuthenticated = true;
+                _authType = 'telegram';
+            } else if (!_isAuthenticated) {
+                try {
+                    const stRes = await fetch('/api/auth/status', { credentials: 'same-origin' });
+                    if (stRes.ok) {
+                        const st = await stRes.json();
+                        if (st.authenticated) {
+                            _isAuthenticated = true;
+                            _authType = st.auth_type || 'session';
+                        }
+                    }
+                } catch (_) {}
+            }
+
+            const logoutBtn = document.getElementById('btn-logout-session');
+            if (logoutBtn) logoutBtn.style.display = (_authType === 'session') ? 'block' : 'none';
+
+            if (_isAuthenticated) {
+                hideLoginModal();
+                switchPage('dashboard', document.querySelector('.tab-bar .tab-btn.active'));
+                refreshCommsBadges();
+            } else {
+                showLoginModal();
+            }
+        }
+
+        bootstrapAuth();
         setInterval(() => {
+            if (!_isAuthenticated) return;
             if (document.getElementById('page-dashboard').classList.contains('active')) {
                 loadDashboard();
             }

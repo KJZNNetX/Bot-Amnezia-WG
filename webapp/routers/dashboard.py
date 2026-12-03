@@ -95,9 +95,9 @@ async def servers(admin=Depends(require_admin)):
         )
         if cfg.se_host and not has_se_container:
             se_node = {
-                "id": "SE",
-                "name": "🇸🇪 SE Server (Main)",
-                "alias": "🇸🇪 SE Server (Main)",
+                "id": "main",
+                "name": "🌐 Primary Node",
+                "alias": "🌐 Primary Node",
                 "host": cfg.se_host,
                 "port": cfg.se_ssh_port,
                 "user": cfg.se_user,
@@ -105,9 +105,9 @@ async def servers(admin=Depends(require_admin)):
             }
             m = get_node_metrics(se_node)
             res.append({
-                "id": "SE",
-                "name": "🇸🇪 SE Server (Main)",
-                "alias": "🇸🇪 SE Server (Main)",
+                "id": "main",
+                "name": "🌐 Primary Node",
+                "alias": "🌐 Primary Node",
                 "host": cfg.se_host,
                 "port": cfg.se_ssh_port,
                 "container": "xray",

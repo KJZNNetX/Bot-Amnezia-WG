@@ -63,13 +63,9 @@ def _has_valid_receipt_signature(raw: bytes) -> str | None:
 
 
 def _server_display_label(proto: str) -> str:
-    """Форматирует понятное клиенту название локации сервера."""
-    p = (proto or "").upper()
-    if "SE" in p.split() or "🇸🇪" in proto:
-        return "🇸🇪 Швеция"
-    if "RU" in p.split() or "🇷🇺" in proto:
-        return "🇷🇺 Россия"
-    return proto or "🌐 VPN"
+    """Форматирует понятное клиенту название локации сервера из настроек .env."""
+    clean = (proto or "").strip()
+    return clean if clean else "🌐 VPN Node"
 
 
 def _build_subscription_info(devices: list) -> dict[str, Any]:

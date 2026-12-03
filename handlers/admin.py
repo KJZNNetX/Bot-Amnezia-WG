@@ -87,14 +87,24 @@ def _split(text: str, max_len: int = 4000):
     return chunks
 
 
+def _node_flag(server_alias: str) -> str:
+    """Извлекает ведущий эмодзи/флаг из названия ноды, иначе возвращает 🌐."""
+    clean = (server_alias or "").strip()
+    if clean:
+        first_tok = clean.split()[0]
+        if first_tok and not first_tok[0].isalnum():
+            return first_tok
+    return "🌐"
+
+
 def _send_users_page(bot, chat_id, page, edit_msg_id=None, flt='all'):
-    """Sends paginated list of users with filter support."""
+    """Sends paginated list of users with dynamic per-node filter support."""
     from vpn_engine import get_vpn_stats
     from datetime import datetime
     stats = get_vpn_stats()
     now = datetime.now()
+    nodes = cfg.vpn_containers or []
 
-    # Apply filter
     if flt == 'expired':
         filtered = []
         for u in stats:
@@ -120,10 +130,16 @@ def _send_users_page(bot, chat_id, page, edit_msg_id=None, flt='all'):
                     pass
     elif flt == 'notg':
         filtered = [u for u in stats if not u.get('tg_user_id')]
-    elif flt == 'se':
-        filtered = [u for u in stats if 'SE' in u.get('server_alias', '')]
-    elif flt == 'ru':
-        filtered = [u for u in stats if 'RU' in u.get('server_alias', '')]
+    elif flt.startswith('node:'):
+        try:
+            idx = int(flt.split(':', 1)[1])
+            target_alias = nodes[idx]['alias'] if 0 <= idx < len(nodes) else ''
+        except Exception:
+            target_alias = ''
+        filtered = [u for u in stats if target_alias and u.get('server_alias', '') == target_alias]
+    elif flt in ('se', 'ru'):
+        tag = flt.upper()
+        filtered = [u for u in stats if tag in u.get('server_alias', '').upper()]
     else:
         filtered = stats
 
@@ -132,18 +148,24 @@ def _send_users_page(bot, chat_id, page, edit_msg_id=None, flt='all'):
     page = max(0, min(page, total_pages - 1))
     chunk = filtered[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]
 
-    # Build message
     filter_names = {
         'all': '🌐 Все',
         'expired': '🔴 Просрочены',
         'expiring': '🟡 Истекают',
         'notg': '📵 Без TG',
-        'se': '🇸🇪 SE',
-        'ru': '🇷🇺 RU',
     }
-    lines = [f"👥 *Абоненты* | {filter_names.get(flt, flt)} | Стр. {page+1}/{total_pages} ({total} всего)\n"]
+    if flt.startswith('node:'):
+        try:
+            idx = int(flt.split(':', 1)[1])
+            flt_label = nodes[idx]['alias'] if 0 <= idx < len(nodes) else flt
+        except Exception:
+            flt_label = flt
+    else:
+        flt_label = filter_names.get(flt, flt)
+
+    lines = [f"👥 *Абоненты* | {flt_label} | Стр. {page+1}/{total_pages} ({total} всего)\n"]
     for u in chunk:
-        flag = '🇸🇪' if 'SE' in u.get('server_alias', '') else '🇷🇺'
+        flag = _node_flag(u.get('server_alias', ''))
         alias = _md_escape(u.get('db_alias', u.get('ip', '?')))
         pd = u.get('paid_until', '')
         date_str = ''
@@ -161,17 +183,19 @@ def _send_users_page(bot, chat_id, page, edit_msg_id=None, flt='all'):
 
     text = '\n'.join(lines)
 
-    # Build navigation keyboard
-    markup = InlineKeyboardMarkup(row_width=3)
-    # Filter buttons
-    markup.add(
-        InlineKeyboardButton('🌐', callback_data=f'filter|all'),
-        InlineKeyboardButton('🔴', callback_data=f'filter|expired'),
-        InlineKeyboardButton('🟡', callback_data=f'filter|expiring'),
-        InlineKeyboardButton('📵', callback_data=f'filter|notg'),
-        InlineKeyboardButton('🇸🇪', callback_data=f'filter|se'),
-        InlineKeyboardButton('🇷🇺', callback_data=f'filter|ru'),
-    )
+    markup = InlineKeyboardMarkup(row_width=4)
+    filter_btns = [
+        InlineKeyboardButton('🌐', callback_data='filter|all'),
+        InlineKeyboardButton('🔴', callback_data='filter|expired'),
+        InlineKeyboardButton('🟡', callback_data='filter|expiring'),
+        InlineKeyboardButton('📵', callback_data='filter|notg'),
+    ]
+    for idx, n in enumerate(nodes):
+        short_lbl = _node_flag(n.get('alias', ''))
+        if short_lbl == '🌐':
+            short_lbl = (n.get('alias') or f"#{idx+1}")[:10]
+        filter_btns.append(InlineKeyboardButton(short_lbl, callback_data=f'filter|node:{idx}'))
+    markup.add(*filter_btns)
     # Page navigation
     nav = []
     if page > 0:
@@ -190,27 +214,31 @@ def _send_users_page(bot, chat_id, page, edit_msg_id=None, flt='all'):
     bot.send_message(chat_id, text, reply_markup=markup, parse_mode='Markdown')
 
 
-def _daily_analysis():
+def _daily_analysis(node_id: str | None = None, node_alias: str | None = None):
     try:
         from database import get_server_history
-        rows = get_server_history("SE", 24)
+
+        nodes = cfg.vpn_containers
+        alias = node_alias or (nodes[0]["alias"] if nodes else "Main Node")
+        nid = node_id or (nodes[0].get("id") if nodes else "SE")
+        rows = get_server_history(nid, 24) or get_server_history(alias, 24) or get_server_history("SE", 24)
         if not rows:
-            return "❌ Мало данных для анализа SE."
+            return f"❌ Мало данных для анализа {alias}."
         peak_cpu = max(rows, key=lambda x: x.get("cpu", 0))
         peak_ram = max(rows, key=lambda x: x.get("ram", 0))
         peak_time = datetime.fromtimestamp(peak_cpu["timestamp"]).strftime("%d.%m %H:%M")
         return (
-            "📈 *Анализ SE за 24ч:*\n"
+            f"📈 *Анализ {alias} за 24ч:*\n"
             f"🔥 Пик CPU: `{peak_cpu.get('cpu', 0):.1f}%` ({peak_time})\n"
             f"💾 Пик RAM: `{peak_ram.get('ram', 0):.1f}%`\n"
             f"📊 Замеров: {len(rows)}"
         )
     except Exception as e:
-        logger.error(f"Ошибка анализа SE: {e}")
+        logger.error(f"Ошибка анализа ноды: {e}")
         return "❌ Ошибка при формировании анализа."
 
 
-def _generate_chart():
+def _generate_chart(node_id: str | None = None, node_alias: str | None = None):
     import tempfile
     try:
         import matplotlib
@@ -219,7 +247,11 @@ def _generate_chart():
         import matplotlib.pyplot as plt
 
         from database import get_server_history
-        rows = get_server_history("SE", 24)
+
+        nodes = cfg.vpn_containers
+        alias = node_alias or (nodes[0]["alias"] if nodes else "Main Node")
+        nid = node_id or (nodes[0].get("id") if nodes else "SE")
+        rows = get_server_history(nid, 24) or get_server_history(alias, 24) or get_server_history("SE", 24)
         if len(rows) < 2:
             return None
         times = [datetime.fromtimestamp(r["timestamp"]) for r in rows]
@@ -229,7 +261,7 @@ def _generate_chart():
         fig, ax = plt.subplots(figsize=(9, 4.5), dpi=120)
         ax.plot(times, cpus, label="CPU (%)", color="#ff5722", linewidth=1.8, marker="o", markersize=3)
         ax.plot(times, rams, label="RAM (%)", color="#2196f3", linewidth=1.8, marker="s", markersize=3)
-        ax.set_title("Нагрузка SE Server (последние 24ч)", fontsize=13, fontweight="bold", pad=10)
+        ax.set_title(f"Нагрузка {alias} (последние 24ч)", fontsize=13, fontweight="bold", pad=10)
         ax.set_ylim(0, 105)
         ax.set_ylabel("Использование (%)", fontsize=10)
         ax.legend(loc="upper left")
@@ -553,7 +585,7 @@ def register(bot: telebot.TeleBot):
             return
         msg = f"🔍 Найдено: {len(results)}\n\n"
         for u in results[:15]:
-            flag = "🇸🇪" if "SE" in u["server_alias"] else "🇷🇺"
+            flag = _node_flag(u["server_alias"])
             msg += f"{u['online_emoji']} {flag} {html.escape(str(u['db_alias']))} (<code>{html.escape(str(u['ip']))}</code>)\n"
         msg += "\n<i>Подробное управление доступно в Web-панели.</i>"
         bot.reply_to(message, msg, parse_mode="HTML")
@@ -594,7 +626,7 @@ def register(bot: telebot.TeleBot):
             return
         msg = f"🔍 Найдено: {len(results)}\n\n"
         for u in results[:15]:
-            flag = "🇸🇪" if "SE" in u["server_alias"] else "🇷🇺"
+            flag = _node_flag(u["server_alias"])
             msg += f"{u['online_emoji']} {flag} {html.escape(str(u['db_alias']))} (<code>{html.escape(str(u['ip']))}</code>)\n"
         msg += "\n<i>Подробное управление доступно в Web-панели.</i>"
         bot.reply_to(message, msg, parse_mode="HTML")
@@ -608,44 +640,49 @@ def register(bot: telebot.TeleBot):
 
         if action == "menu_status":
             w = bot.send_message(call.message.chat.id, "⏳ Снимаю телеметрию...")
-            cpu = psutil.cpu_percent(1)
-            ram = psutil.virtual_memory().percent
-            disk = psutil.disk_usage("/").percent
 
             def _pbar(pct, width=8):
-                filled = int(round(pct / 100 * width))
+                filled = int(round(max(0.0, min(float(pct), 100.0)) / 100 * width))
                 bar = "█" * filled + "░" * (width - filled)
                 dot = "🔴" if pct > 80 else ("🟡" if pct > 60 else "🟢")
                 return f"{dot} `{bar}` {pct:.0f}%"
 
-            result = (
-                "📡 *Статус серверов*\n"
-                "━━━━━━━━━━━━━━━━━━━━\n"
-                "🇸🇪 *SE Server* (Main Node)\n"
-                f"🖥 CPU:  {_pbar(cpu)}\n"
-                f"💾 RAM:  {_pbar(ram)}\n"
-                f"💽 Disk: {_pbar(disk)}\n"
-            )
-            ru = get_ru_metrics()
-            if ru:
-                result += (
-                    "━━━━━━━━━━━━━━━━━━━━\n"
-                    "🇷🇺 *RU Server* (Node)\n"
-                    f"🖥 CPU:  {_pbar(float(ru['cpu']))}\n"
-                    f"💾 RAM:  {_pbar(float(ru['ram']))}\n"
-                    f"⏱ Uptime: `{ru['uptime']}`"
-                )
-            else:
-                result += "━━━━━━━━━━━━━━━━━━━━\n🇷🇺 *RU Server*\n❌ Недоступен"
+            nodes = cfg.vpn_containers or [{"id": "main", "alias": "🌐 Primary Node", "host": "local"}]
+            sections = ["📡 *Статус серверов*"]
+            for node in nodes:
+                alias = node.get("alias", "Node")
+                if node.get("host") == "local":
+                    cpu = psutil.cpu_percent(1)
+                    ram = psutil.virtual_memory().percent
+                    disk = psutil.disk_usage("/").percent
+                    sections.append(
+                        f"*{alias}*\n"
+                        f"🖥 CPU:  {_pbar(cpu)}\n"
+                        f"💾 RAM:  {_pbar(ram)}\n"
+                        f"💽 Disk: {_pbar(disk)}"
+                    )
+                else:
+                    m = get_node_metrics(node)
+                    if m:
+                        sections.append(
+                            f"*{alias}*\n"
+                            f"🖥 CPU:  {_pbar(float(m['cpu']))}\n"
+                            f"💾 RAM:  {_pbar(float(m['ram']))}\n"
+                            f"⏱ Uptime: `{m['uptime']}`"
+                        )
+                    else:
+                        sections.append(f"*{alias}*\n❌ Недоступен")
+            result = "\n━━━━━━━━━━━━━━━━━━━━\n".join(sections)
             bot.edit_message_text(result, call.message.chat.id, w.message_id, parse_mode="Markdown")
 
         elif action == "menu_analysis":
-            # #8: выбор сервера для графика
+            nodes = cfg.vpn_containers or [{"id": "main", "alias": "🌐 Primary Node"}]
             markup = InlineKeyboardMarkup(row_width=2)
-            markup.add(
-                InlineKeyboardButton("🇸🇪 SE — График (24ч)", callback_data="analysis_chart|SE"),
-                InlineKeyboardButton("🇷🇺 RU — Снимок", callback_data="analysis_chart|RU"),
-            )
+            btns = [
+                InlineKeyboardButton(f"{n['alias']}", callback_data=f"analysis_chart|{idx}")
+                for idx, n in enumerate(nodes)
+            ]
+            markup.add(*btns)
             bot.send_message(
                 call.message.chat.id,
                 "📊 *Нагрузка — выберите сервер:*",
@@ -654,8 +691,13 @@ def register(bot: telebot.TeleBot):
             )
 
         elif action == "menu_ping":
-            bot.send_message(call.message.chat.id, "🩺 Измеряю пинг с МСК...")
-            pings = get_ru_ping()
+            from vpn_engine import get_node_ping
+
+            nodes = cfg.vpn_containers
+            ping_node = next((n for n in nodes if n.get("host") != "local"), nodes[0] if nodes else None)
+            node_label = ping_node["alias"] if ping_node else "сервера"
+            bot.send_message(call.message.chat.id, f"🩺 Измеряю пинг с {node_label}...")
+            pings = get_node_ping(ping_node) if ping_node else get_ru_ping()
             if len(pings) == 5:
 
                 def _ping_bar(v):
@@ -670,17 +712,17 @@ def register(bot: telebot.TeleBot):
                         return f"⚪ {v}"
 
                 t = (
-                    "🩺 *Пинг с 🇷🇺 Москвы:*\n"
+                    f"🩺 *Пинг с {node_label}:*\n"
                     "━━━━━━━━━━━━━━━━━━━━\n"
                     f"🌍 Google        {_ping_bar(pings[0])}\n"
                     f"🛡 Cloudflare   {_ping_bar(pings[1])}\n"
-                    f"🇷🇺 Yandex       {_ping_bar(pings[2])}\n"
+                    f"🌐 Yandex       {_ping_bar(pings[2])}\n"
                     f"✈️ Telegram      {_ping_bar(pings[3])}\n"
                     f"📸 Instagram    {_ping_bar(pings[4])}"
                 )
                 bot.send_message(call.message.chat.id, t, parse_mode="Markdown")
             else:
-                bot.send_message(call.message.chat.id, "❌ Нет ответа от RU-сервера.")
+                bot.send_message(call.message.chat.id, f"❌ Нет ответа от {node_label}.")
 
         elif action == "menu_journal":
             # #9: фильтры журнала аудита
@@ -719,37 +761,43 @@ def register(bot: telebot.TeleBot):
     @admin_only_callback
     def cb_analysis_chart(call):
         bot.answer_callback_query(call.id)
-        side = call.data.split("|")[1]
-        if side == "SE":
-            bot.send_message(call.message.chat.id, "📊 Рисую график SE...")
-            report = _daily_analysis()
-            chart = _generate_chart()
-            if chart:
-                try:
-                    with open(chart, "rb") as p:
-                        bot.send_photo(call.message.chat.id, p, caption=report, parse_mode="Markdown")
-                finally:
-                    with contextlib.suppress(OSError):
-                        os.remove(chart)
-            else:
-                bot.send_message(call.message.chat.id, report, parse_mode="Markdown")
-        elif side == "RU":
-            ru = get_ru_metrics()
-            if ru:
-                recv_mb = ru.get("net_recv", 0) // 1024 // 1024
-                sent_mb = ru.get("net_sent", 0) // 1024 // 1024
+        sel = call.data.split("|", 1)[1]
+        nodes = cfg.vpn_containers
+        target_node = None
+        if sel.isdigit() and 0 <= int(sel) < len(nodes):
+            target_node = nodes[int(sel)]
+        elif nodes:
+            target_node = next((n for n in nodes if sel.upper() in n.get("alias", "").upper()), nodes[0])
+
+        alias = target_node["alias"] if target_node else sel
+        nid = target_node.get("id") if target_node else sel
+        bot.send_message(call.message.chat.id, f"📊 Собираю данные {alias}...")
+        report = _daily_analysis(nid, alias)
+        chart = _generate_chart(nid, alias)
+        if chart:
+            try:
+                with open(chart, "rb") as p:
+                    bot.send_photo(call.message.chat.id, p, caption=report, parse_mode="Markdown")
+            finally:
+                with contextlib.suppress(OSError):
+                    os.remove(chart)
+        else:
+            m = get_node_metrics(target_node) if target_node and target_node.get("host") != "local" else None
+            if m:
+                recv_mb = m.get("net_recv", 0) // 1024 // 1024
+                sent_mb = m.get("net_sent", 0) // 1024 // 1024
                 msg = (
-                    f"🇷🇺 *RU Server — Текущий снимок:*\n\n"
-                    f"🖥 CPU: `{ru['cpu']:.1f}%`\n"
-                    f"💾 RAM: `{ru['ram']:.1f}%`\n"
-                    f"⏱ Uptime: `{ru['uptime']}`\n"
+                    f"*{alias} — Текущий снимок:*\n\n"
+                    f"🖥 CPU: `{m['cpu']:.1f}%`\n"
+                    f"💾 RAM: `{m['ram']:.1f}%`\n"
+                    f"⏱ Uptime: `{m['uptime']}`\n"
                     f"⬇️ Всего получено: `{recv_mb:,} МБ`\n"
                     f"⬆️ Всего отправлено: `{sent_mb:,} МБ`\n\n"
-                    f"_⚠️ Исторических данных RU нет — только текущий снимок._"
+                    f"_История нагрузки за 24ч ещё собирается._"
                 )
                 bot.send_message(call.message.chat.id, msg, parse_mode="Markdown")
             else:
-                bot.send_message(call.message.chat.id, "❌ RU сервер недоступен.")
+                bot.send_message(call.message.chat.id, report, parse_mode="Markdown")
 
     # ── #9: Журнал аудита с фильтром по типу действий ────────────────────────
     @bot.callback_query_handler(func=lambda c: c.data.startswith("journal|"))

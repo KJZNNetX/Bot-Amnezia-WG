@@ -192,11 +192,11 @@ def test_ip_validation_on_user_endpoints():
 
 
 def test_server_tag_isolation():
-    """Проверка, что 'RU Server' не превращается в 'SE' из-за подстроки в SERVER."""
-    assert _server_tag("🇷🇺 RU Server (Main)") == "RU"
-    assert _server_tag("🇸🇪 SE Exit-Node") == "SE"
-    assert _server_tag("🇩🇪 DE Server") == "DE"
-    assert _server_tag("🇳🇱 NL Gateway") == "NL"
+    """Проверка, что теги нод не путаются из-за подстроки в SERVER."""
+    assert _server_tag("🇩🇪 DE Server (Main)") == "DE"
+    assert _server_tag("🇳🇱 NL Exit-Node") == "NL"
+    assert _server_tag("🇫🇮 FI Gateway") == "FI"
+    assert _server_tag("🇺🇸 US Server") == "US"
 
 
 def test_client_webapp_routes_and_auth():
@@ -255,21 +255,21 @@ def test_client_receipt_rejects_spoofed_magic_bytes():
 
 
 def test_qos_node_resolution_and_iface_validation(monkeypatch):
-    """QoS не должен откатываться на SE при выборе RU и должен отклонять опасные имена интерфейсов."""
+    """QoS не должен откатываться на первую ноду при промахе и должен отклонять опасные имена интерфейсов."""
     from vpn import qos
 
     nodes = [
-        {"alias": "🇸🇪 SE Server 1", "host": "local", "port": 22, "user": "root", "name": "amnezia-awg2", "iface": "awg0"},
-        {"alias": "🇷🇺 RU Server", "host": "10.0.0.2", "port": 2222, "user": "vpn_remote", "name": "amnezia-awg2", "iface": "awg0"},
+        {"alias": "🇩🇪 DE Server 1", "host": "local", "port": 22, "user": "root", "name": "amnezia-awg2", "iface": "awg0"},
+        {"alias": "🇳🇱 NL Gateway", "host": "10.0.0.2", "port": 2222, "user": "vpn_remote", "name": "amnezia-awg2", "iface": "awg0"},
     ]
     monkeypatch.setattr(type(cfg), "vpn_containers", property(lambda self: nodes))
-    resolved = qos._resolve_target_node("RU")
-    assert resolved is not None and resolved["alias"] == "🇷🇺 RU Server"
-    assert qos._resolve_target_node("DE") is None
+    resolved = qos._resolve_target_node("🇳🇱 NL Gateway")
+    assert resolved is not None and resolved["alias"] == "🇳🇱 NL Gateway"
+    assert qos._resolve_target_node("US") is None
 
-    bad_nodes = [{"alias": "SE", "host": "local", "port": 22, "user": "root", "name": "c", "iface": "awg0;id"}]
+    bad_nodes = [{"alias": "Node 1", "host": "local", "port": 22, "user": "root", "name": "c", "iface": "awg0;id"}]
     monkeypatch.setattr(type(cfg), "vpn_containers", property(lambda self: bad_nodes))
-    assert qos.apply_limit("10.8.0.50", "50", "SE") is False
+    assert qos.apply_limit("10.8.0.50", "50", "Node 1") is False
 
 
 def test_bot_backup_blocks_unencrypted_db_when_key_missing(monkeypatch):

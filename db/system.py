@@ -1,13 +1,12 @@
 """
 db/system.py — Системные настройки, журнал аудита, история метрик серверов и зал ожидания.
 """
-from datetime import datetime
 import sqlite3
+from datetime import datetime
 from typing import Any
 
 from config import logger
 from db.connection import get_conn
-
 
 # ─── Настройки (Settings) ────────────────────────────────────────────────────
 
@@ -80,7 +79,7 @@ def get_audit_log(limit: int = 15) -> list[sqlite3.Row]:
     """Возвращает последние записи журнала аудита."""
     with get_conn() as conn:
         return conn.execute(
-            "SELECT timestamp, action, target_ip, details FROM audit_log ORDER BY id DESC LIMIT ?",
+            "SELECT timestamp, action, target_ip, details, admin_id FROM audit_log ORDER BY id DESC LIMIT ?",
             (limit,),
         ).fetchall()
 

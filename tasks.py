@@ -5,8 +5,14 @@ tasks.py — Фоновый планировщик.
 
 import contextlib
 import csv
+import html
 import json
 import os
+import shutil
+import sqlite3
+import subprocess
+import tarfile
+import tempfile
 import threading
 import time
 from datetime import datetime
@@ -37,6 +43,13 @@ _node_net_cache: dict[str, dict] = {}
 _node_fail_counts: dict[str, int] = {}
 _node_down_alerted: dict[str, bool] = {}
 
+def _notify_admins(bot: "telebot.TeleBot", text: str, parse_mode: str = "HTML") -> None:
+    """Отправляет служебное уведомление всем администраторам из cfg.admin_ids."""
+    for aid in getattr(cfg, "admin_ids", [cfg.admin_id]):
+        with contextlib.suppress(Exception):
+            bot.send_message(aid, text, parse_mode=parse_mode)
+
+
 def collect_metrics(bot: "telebot.TeleBot") -> None:
     """Записывает CPU/RAM/Traffic в базу для истории (каждые 5 минут) для всех нод."""
     global _last_anomaly_alert, _node_net_cache, _node_fail_counts, _node_down_alerted
@@ -49,9 +62,11 @@ def collect_metrics(bot: "telebot.TeleBot") -> None:
                 if _node_down_alerted.get(alias):
                     _node_down_alerted[alias] = False
                     _node_fail_counts[alias] = 0
-                    msg = f"✅ *СВЯЗЬ С СЕРВЕРОМ ВОССТАНОВЛЕНА!*\n\nСервер *{alias}* снова в сети и отвечает штатно."
-                    with contextlib.suppress(Exception):
-                        bot.send_message(cfg.admin_id, msg, parse_mode="Markdown")
+                    msg = (
+                        "✅ <b>СВЯЗЬ С СЕРВЕРОМ ВОССТАНОВЛЕНА!</b>\n\n"
+                        f"Сервер <b>{html.escape(str(alias))}</b> снова в сети и отвечает штатно."
+                    )
+                    _notify_admins(bot, msg, parse_mode="HTML")
                 else:
                     _node_fail_counts[alias] = 0
 
@@ -88,12 +103,12 @@ def collect_metrics(bot: "telebot.TeleBot") -> None:
                     _node_down_alerted[alias] = True
                     host_str = node.get("host") or "Remote"
                     msg = (
-                        f"🚨 *ВНИМАНИЕ: СЕРВЕР НЕДОСТУПЕН!*\n\n"
-                        f"Сервер *{alias}* (`{host_str}`) не отвечает на запросы более 5 минут.\n"
+                        "🚨 <b>ВНИМАНИЕ: СЕРВЕР НЕДОСТУПЕН!</b>\n\n"
+                        f"Сервер <b>{html.escape(str(alias))}</b> (<code>{html.escape(str(host_str))}</code>) "
+                        "не отвечает на запросы более 5 минут.\n"
                         "Проверьте доступность хоста!"
                     )
-                    with contextlib.suppress(Exception):
-                        bot.send_message(cfg.admin_id, msg, parse_mode="Markdown")
+                    _notify_admins(bot, msg, parse_mode="HTML")
 
         check_and_restore_qos()
 
@@ -120,9 +135,8 @@ def collect_metrics(bot: "telebot.TeleBot") -> None:
                 alerts.append(f"💾 RAM: {ram_local:.1f}% (порог: {ram_thresh}%)")
             if alerts:
                 _last_anomaly_alert = now
-                msg = "🚨 *АНОМАЛИЯ НА SE СЕРВЕРЕ!*\n\n" + "\n".join(alerts)
-                with contextlib.suppress(Exception):
-                    bot.send_message(cfg.admin_id, msg, parse_mode="Markdown")
+                msg = "🚨 <b>АНОМАЛИЯ НА SE СЕРВЕРЕ!</b>\n\n" + "\n".join(html.escape(a) for a in alerts)
+                _notify_admins(bot, msg, parse_mode="HTML")
 
     except Exception as e:
         logger.error(f"Ошибка сбора метрик: {e}")
@@ -131,17 +145,91 @@ def collect_metrics(bot: "telebot.TeleBot") -> None:
 # ─── Авто-бэкап ──────────────────────────────────────────────────────────────
 
 
+def _snapshot_sqlite(src_path: str, dst_path: str) -> bool:
+    """Создаёт горячий согласованный снимок SQLite БД."""
+    try:
+        with sqlite3.connect(src_path, timeout=10) as src_conn, sqlite3.connect(dst_path) as dst_conn:
+            src_conn.backup(dst_conn)
+        return True
+    except Exception as e:
+        logger.warning(f"Не удалось сделать snapshot {src_path}: {e}")
+        return False
+
+
+def send_backup_archive(bot: "telebot.TeleBot", chat_id: int, header: str) -> None:
+    """Собирает горячий бэкап и отправляет его в Telegram в зашифрованном GPG AES-256 архиве."""
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    enc_key = (getattr(cfg, "backup_encryption_key", "") or os.getenv("BACKUP_ENCRYPTION_KEY", "")).strip()
+    gpg_bin = shutil.which("gpg")
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        collected: list[str] = []
+        for src_path, filename in [(cfg.db_file, "vpn_bot.db"), ("/opt/3x-ui/db/x-ui.db", "x-ui.db")]:
+            if os.path.exists(src_path):
+                dst_path = os.path.join(tmpdir, filename)
+                if _snapshot_sqlite(src_path, dst_path):
+                    collected.append(dst_path)
+
+        if os.path.exists(cfg.metrics_file):
+            metrics_dst = os.path.join(tmpdir, "metrics.csv")
+            shutil.copy2(cfg.metrics_file, metrics_dst)
+            collected.append(metrics_dst)
+
+        if enc_key and gpg_bin and collected:
+            tar_path = os.path.join(tmpdir, f"kjzn_backup_{stamp}.tar.gz")
+            gpg_path = f"{tar_path}.gpg"
+            with tarfile.open(tar_path, "w:gz") as tf:
+                for item in collected:
+                    tf.add(item, arcname=os.path.basename(item))
+            subprocess.run(
+                [
+                    gpg_bin,
+                    "--batch",
+                    "--yes",
+                    "--pinentry-mode",
+                    "loopback",
+                    "--passphrase-fd",
+                    "0",
+                    "--symmetric",
+                    "--cipher-algo",
+                    "AES256",
+                    "-o",
+                    gpg_path,
+                    tar_path,
+                ],
+                input=enc_key.encode("utf-8"),
+                check=True,
+                capture_output=True,
+                timeout=60,
+            )
+            with open(gpg_path, "rb") as f:
+                bot.send_document(
+                    chat_id,
+                    f,
+                    caption=(
+                        f"{header}\n🔐 Зашифрованный бэкап (GPG AES-256)\n"
+                        f"Расшифровка: <code>gpg -d {os.path.basename(gpg_path)} | tar -xz</code>"
+                    ),
+                    parse_mode="HTML",
+                )
+            return
+
+        # Без ключа шифрования не отправляем открытые БД с приватными ключами в Telegram
+        bot.send_message(
+            chat_id,
+            f"{header}\n⚠️ Отправка незашифрованных БД в Telegram заблокирована. "
+            "Задайте <code>BACKUP_ENCRYPTION_KEY</code> в <code>.env</code>.",
+            parse_mode="HTML",
+        )
+        if os.path.exists(cfg.metrics_file):
+            with open(cfg.metrics_file, "rb") as f:
+                bot.send_document(chat_id, f, caption="📈 Метрики (CSV)")
+
+
 def auto_backup(bot: "telebot.TeleBot") -> None:
     try:
-        bot.send_message(cfg.admin_id, "🕐 *Автоматический бэкап (ежедневный)*", parse_mode="Markdown")
-        for path, caption in [
-            (cfg.db_file, "🗄 База данных бота (vpn_bot.db)"),
-            ("/opt/3x-ui/db/x-ui.db", "🛡 База данных 3X-UI (x-ui.db)"),
-            (cfg.metrics_file, "📈 Метрики (CSV)"),
-        ]:
-            if os.path.exists(path):
-                with open(path, "rb") as f:
-                    bot.send_document(cfg.admin_id, f, caption=caption)
+        for aid in getattr(cfg, "admin_ids", [cfg.admin_id]):
+            send_backup_archive(bot, aid, "🕐 <b>Автоматический бэкап (ежедневный)</b>")
         log_audit("AUTO_BACKUP")
         logger.info("Авто-бэкап успешно отправлен.")
     except Exception as e:
@@ -170,27 +258,28 @@ def morning_digest(bot: "telebot.TeleBot") -> None:
                 if exp.year >= 2099:
                     continue
                 days_left = (exp - now).days
+                safe_alias = html.escape(str(alias))
                 if days_left < 0:
-                    expired.append(f"  🔴 {alias} — просрочен {abs(days_left)} дн.")
+                    expired.append(f"  🔴 {safe_alias} — просрочен {abs(days_left)} дн.")
                 elif days_left <= 2:
-                    expiring.append(f"  🟡 {alias} — истекает через {days_left} дн. ({exp.strftime('%d.%m')})")
+                    expiring.append(f"  🟡 {safe_alias} — истекает через {days_left} дн. ({exp.strftime('%d.%m')})")
             except Exception:
                 pass
 
         if not expired and not expiring:
             return
 
-        lines = [f"📋 *Утренний дайджест* {now.strftime('%d.%m.%Y')}\n"]
+        lines = [f"📋 <b>Утренний дайджест</b> {now.strftime('%d.%m.%Y')}\n"]
         if expired:
-            lines.append(f"🔴 *Просрочено ({len(expired)}):*")
+            lines.append(f"🔴 <b>Просрочено ({len(expired)}):</b>")
             lines.extend(expired)
             lines.append("")
         if expiring:
-            lines.append(f"🟡 *Истекают скоро ({len(expiring)}):*")
+            lines.append(f"🟡 <b>Истекают скоро ({len(expiring)}):</b>")
             lines.extend(expiring)
             lines.append("")
 
-        bot.send_message(cfg.admin_id, "\n".join(lines), parse_mode="Markdown")
+        _notify_admins(bot, "\n".join(lines), parse_mode="HTML")
         logger.info("Утренний дайджест отправлен.")
     except Exception as e:
         logger.error(f"Ошибка утреннего дайджеста: {e}")
@@ -496,18 +585,20 @@ def check_xray_crash(bot: "telebot.TeleBot") -> None:
         active = data.get("active_now", [])
         active_str = ""
         if active:
-            active_str = "\n👥 *Активные в момент краша:*"
+            active_str = "\n👥 <b>Активные в момент краша:</b>"
             for c in active[:5]:
-                active_str += f"\n  • {c['name']} {c['ip']}  ↑{c['up_kb']}KB ↓{c['dn_kb']}KB"
+                c_name = html.escape(str(c.get("name", "")))
+                c_ip = html.escape(str(c.get("ip", "")))
+                active_str += f"\n  • {c_name} <code>{c_ip}</code>  ↑{c['up_kb']}KB ↓{c['dn_kb']}KB"
 
         text = (
-            f"⚠️ *XRAY ПЕРЕЗАПУСТИЛСЯ* на 🇷🇺 RU\n"
-            f"🕐 `{latest['ts']}`\n"
-            f"🔄 PID: `{data.get('xray_pid', '?')}`\n"
-            f"🌐 Соединений к SE: `{data.get('conn_sw', '?')}`\n"
+            "⚠️ <b>XRAY ПЕРЕЗАПУСТИЛСЯ</b> на 🇷🇺 RU\n"
+            f"🕐 <code>{html.escape(str(latest['ts']))}</code>\n"
+            f"🔄 PID: <code>{html.escape(str(data.get('xray_pid', '?')))}</code>\n"
+            f"🌐 Соединений к SE: <code>{html.escape(str(data.get('conn_sw', '?')))}</code>\n"
             f"{active_str}"
         )
-        bot.send_message(cfg.admin_id, text, parse_mode="Markdown")
+        _notify_admins(bot, text, parse_mode="HTML")
         logger.warning(f"Xray алерт отправлен: {latest['ts']}")
     except Exception as e:
         logger.error(f"check_xray_crash: {e}")

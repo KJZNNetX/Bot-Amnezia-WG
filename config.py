@@ -24,6 +24,8 @@ if not os.path.exists(env_path):
 
 load_dotenv(env_path)
 
+BOT_VERSION = "1.0.0"
+
 
 def _require(key: str) -> str:
     val = os.getenv(key)
@@ -34,10 +36,21 @@ def _require(key: str) -> str:
 
 @dataclass(frozen=True)
 class Config:
+    # --- Версия и разработчик ---
+    version: str = BOT_VERSION
+    developer_name: str = field(default_factory=lambda: os.getenv("DEVELOPER_NAME", "StigMary"))
+    developer_url: str = field(
+        default_factory=lambda: os.getenv("DEVELOPER_URL", "https://github.com/StigMary/Bot-Amnezia-WG")
+    )
+
     # --- Секреты ---
     token: str = field(default_factory=lambda: _require("BOT_TOKEN"))
     admin_id: int = field(default_factory=lambda: int(_require("ADMIN_ID")))
     admin_api_key: str = field(default_factory=lambda: os.getenv("ADMIN_API_KEY", ""))
+    backup_encryption_key: str = field(default_factory=lambda: os.getenv("BACKUP_ENCRYPTION_KEY", ""))
+    cf_vless_uuid: str = field(
+        default_factory=lambda: os.getenv("CF_VLESS_UUID", "00000000-0000-0000-0000-000000000000")
+    )
 
     # --- Опциональные: второй (RU) сервер ---
     ru_host: str = field(default_factory=lambda: os.getenv("RU_HOST", ""))
@@ -80,7 +93,7 @@ class Config:
 
     # --- Проект и бренд ---
     project_name: str = field(
-        default_factory=lambda: os.getenv("PROJECT_NAME", "KznNET")
+        default_factory=lambda: os.getenv("PROJECT_NAME", "KJZNNET")
     )
     _payment_bank: str = field(
         default_factory=lambda: os.getenv("PAYMENT_BANK", "Т-Банк")

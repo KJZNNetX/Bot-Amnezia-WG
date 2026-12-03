@@ -4,36 +4,32 @@
 
 ## 1. Инфраструктура и Хостинг
 
-Система развернута на главном сервере (SE Node).
+Система развернута на двух VPS-нодах: **SE1 (Primary / Bot + WebApp + Exit)** и **RU (Bridge / Entry VPN Node)**.
+Детальная карта сервисов, портов, контейнеров, бэкапов и применённого харденинга приведена в [servers_infrastructure.md](./servers_infrastructure.md).
 
-*   **Директория проекта:** `/home/vpn_bot_user/vpn_bot/`
-*   **Конфигурация:** Все секреты (токен бота, ID администратора, реквизиты оплаты) хранятся в `/home/vpn_bot_user/.env` (права 600)
+*   **Директория проекта (SE1):** `/home/vpn_bot_user/vpn_bot/`
+*   **Конфигурация:** секреты (`BOT_TOKEN`, `ADMIN_ID`/`ADMIN_IDS`, `WEBHOOK_SECRET`, `ADMIN_API_KEY`, `BACKUP_ENCRYPTION_KEY`, `NODE_1`, `NODE_2`) хранятся в `/home/vpn_bot_user/vpn_bot/.env` (`0600`).
 
-> ⚠️ IP-адрес сервера, SSH-порт и имя пользователя не указаны в документации из соображений безопасности.
-> Они хранятся в защищённом месте отдельно.
+> ⚠️ IP-адреса серверов и приватные ключи не публикуются в документации из соображений безопасности.
 
 ### Системные сервисы (systemd)
-Управление сервером осуществляется через systemd-сервисы:
-1.  `vpn-bot.service` — Telegram-бот (фоновые задачи, клиенты, inline-админка). Включён hardening: `MemoryMax=200M`, `NoNewPrivileges=true`, `ProtectSystem=strict`.
-2.  `vpn-webapp.service` — FastAPI бэкенд для WebApp (uvicorn на `127.0.0.1:8080`).
-3.  `cloudflared.service` — Cloudflare Tunnel для безопасного доступа к WebApp извне.
+На **SE1**:
+1.  `vpn-bot.service` — Telegram-бот (`bot.py`, webhook/polling, клиентское меню, inline-админка).
+2.  `vpn-webapp.service` — FastAPI бэкенд для Admin CRM и Client Mini App `/client` (`uvicorn` на `127.0.0.1:8080`, планировщик `tasks.py`).
+3.  `cloudflared.service` — Cloudflare Quick Tunnel для WebApp + `ExecStartPost=/usr/local/bin/cf_url_updater.sh` (`root:root`, автосинхронизация `WEBHOOK_URL`).
+4.  `cloudflared-vpn.service` — Cloudflare Quick Tunnel для VLESS-WS VPN (`127.0.0.1:2082`) + `/usr/local/bin/cf_vpn_url_updater.sh` (`root:root`).
+5.  `haproxy.service`, `nginx.service` (`127.0.0.1:8880` decoy + `/sub/` + `/redacted-proxy-path/`), `dnsmasq.service`, `fail2ban.service`, `docker.service`.
+6.  *Отключено в целях безопасности:* `cloudflared-3xui.service` (прямой туннель в админку 3X-UI) остановлен и отключён; легаси-юнит `cloudflared-tunnel.service` удалён.
 
-Команды управления:
-```bash
-sudo systemctl restart vpn-bot.service vpn-webapp.service
-sudo systemctl restart cloudflared.service
-journalctl -u vpn-bot.service -n 50 -f      # Логи бота
-journalctl -u vpn-webapp.service -n 50 -f    # Логи WebApp
-journalctl -u cloudflared.service -n 20      # Логи Tunnel
-```
+На **RU**:
+1.  `awg-monitor.service` — скрипт `/usr/local/bin/awg_monitor.sh` (`chmod 700`, PID в `/run/xray_last_pid`), мониторинг клиентов и PID Xray.
+2.  `dnsmasq.service` (`10.8.1.0:53`), `fail2ban.service`, `docker.service` (`amnezia-awg2`, `xray`), `unattended-upgrades.service`.
 
-### Безопасность сервера
-*   SSH на нестандартном порту, только ключевая аутентификация (`PasswordAuthentication no`)
-*   `PermitRootLogin no`
-*   UFW с политикой `DROP` по умолчанию
-*   fail2ban для защиты от brute-force
-*   systemd hardening (`ProtectSystem=strict`, `ProtectHome=read-only`, `MemoryMax`)
-*   Cloudflare Tunnel (WebApp не выставлен напрямую в интернет)
+### Безопасность хостов (аудит 2026-12-03)
+*   SSH на нестандартных портах (`2223` на SE1, `2222` на RU), вход только по `ssh-ed25519` ключам (`PasswordAuthentication no` в `/etc/ssh/sshd_config.d/50-cloud-init.conf` и `00-security-hardening.conf`), `PermitRootLogin no`, `X11Forwarding no`, `AllowAgentForwarding no`, `LogLevel VERBOSE`, `MaxAuthTries 3`.
+*   UFW (`DROP` по умолчанию) + очистка обходных правил в `/etc/iptables/rules.v4`: порт `20530/tcp` (панель 3X-UI) закрыт полностью (включая доступ со стороны RU), доступ к панели осуществляется только через SSH-туннель (`ssh -L 20530:127.0.0.1:20530 ...`) или локальный Nginx.
+*   Ядро и ОС (`Lynis` index: **SE1 = 64**, **RU = 65**): отключены core dumps (`* hard core 0`, `fs.suid_dumpable = 0`), ограничены `kptr_restrict = 2` и `dmesg_restrict = 1`, отключены модули `dccp/sctp/rds/tipc`.
+*   Fail2Ban (`/etc/fail2ban/jail.local`, `/etc/fail2ban/jail.d/custom-ssh.conf` с правами `root:root 644`).
 
 ---
 
@@ -227,12 +223,17 @@ journalctl -u cloudflared.service -n 20      # Логи Tunnel
 
 ## 6. Защита и Безопасность
 
-* **Авторизация WebApp:** Backend (FastAPI) криптографически проверяет подпись Telegram initData через токен бота. Зайти в WebApp из обычного браузера невозможно.
-* **SQL-инъекции:** Whitelist полей (`ALLOWED_FIELDS`) в `update_user_field()`.
-* **IP-валидация:** `validate_vpn_ip()` проверяет принадлежность к VPN-подсети.
-* **Rate Limits:** Декораторы в боте + cooldown 30с на опасные действия (reboot/restart) в WebApp.
-* **Бэкапы:** Автоматические ежедневные (cron 03:30, хранение 30 дней) + ручные через бот/WebApp.
-* **Git:** Проект под контролем версий.
+* **Авторизация Admin WebApp CRM:** проверка `X-Telegram-Init-Data` (HMAC-SHA256 + `auth_date` freshness), `X-API-Key` (`hmac.compare_digest`), или HttpOnly session cookie (`/api/auth/session` с CSRF-проверкой `Origin` и rate-limit).
+* **Авторизация Client Mini App (`/client`, `/api/client/*`):** проверка `X-Telegram-Init-Data`, строгий scoping устройств по `tg_user_id` (защита от IDOR), проверка magic-bytes при загрузке чека (`/api/client/receipt`).
+* **Telegram Webhook:** обязательный заголовок `X-Telegram-Bot-Api-Secret-Token` (`WEBHOOK_SECRET`, fail-closed при пустом секрете).
+* **Telegram-бот:**
+  * IDOR-защита переименования устройств (`cb_rename_do`, `_process_rename`) через `validate_vpn_ip()` и сверку владельца `tg_user_id`.
+  * `@admin_only`, `@admin_only_callback`, `@group_member_only` (для `Message` и `CallbackQuery`) и `@rate_limit` с автоочисткой кэшей.
+  * Экранирование `html.escape()` в HTML-сообщениях бота и тикетов; валидация и `shlex.quote` интерфейса в `vpn/qos.py`.
+* **SQL-инъекции и CSV:** параметризованные SQLite-запросы, whitelist `ALLOWED_FIELDS`, защита от CSV formula injection.
+* **Бэкапы:**
+  * Локально: `scripts/backup.sh` и `/usr/local/bin/se-daily-backup.sh` (горячий `.backup` `vpn_bot.db` + `x-ui.db` + `configs` в `~/backups`, права `0600`, ротация 14 дней).
+  * В Telegram (`tasks.py` `send_backup_archive`): горячий SQLite `.backup` упаковывается в `.tar.gz.gpg` (GPG AES-256 с ключом `BACKUP_ENCRYPTION_KEY`); без ключа отправка открытых `.db` блокируется.
 
 ---
 

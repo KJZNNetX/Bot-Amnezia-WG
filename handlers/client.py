@@ -9,13 +9,19 @@ handlers/client.py — Клиентское меню (v4.0 — «Единый б
 """
 
 from datetime import datetime
+import contextlib
+import html
+import os
+import re
 
 import telebot
 from telebot.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     KeyboardButton,
+    MenuButtonWebApp,
     ReplyKeyboardMarkup,
+    WebAppInfo,
 )
 
 from config import cfg, logger
@@ -28,23 +34,37 @@ from database import (
     update_user_field,
 )
 from handlers.decorators import admin_only_callback, group_member_only, rate_limit
-from vpn_engine import apply_limit
+from vpn_engine import apply_limit, get_vpn_stats, sanitize_alias, validate_vpn_ip
 
-# ─── Reply-клавиатура клиента (2 кнопки внизу экрана) ─────────────────────────
+# ─── Reply-клавиатура клиента ─────────────────────────────────────────────────
 
 _CLIENT_KEYBOARD = ReplyKeyboardMarkup(resize_keyboard=True, row_width=1)
 _CLIENT_KEYBOARD.add(KeyboardButton("👤 Профиль"))
 
 
-def _device_name_display(ip: str, client_alias: str) -> str:
-    """Формирует красивое имя устройства."""
-    if not client_alias:
-        return f"Конфигурация #{ip.split('.')[-1]}"
-    return f"{client_alias} (#{ip.split('.')[-1]})"
+def _get_client_webapp_url() -> str:
+    """Возвращает URL клиентского Mini App из WEBHOOK_URL."""
+    wh_url = os.getenv("WEBHOOK_URL", "").strip().rstrip("/")
+    if not wh_url:
+        return ""
+    return f"{wh_url}/client"
+
+
+def _device_name_display(ip: str, client_alias: str, protocol: str = "") -> str:
+    """Формирует красивое имя устройства с локацией сервера (plain text)."""
+    flag = ""
+    proto_u = (protocol or "").upper()
+    if "SE" in proto_u.split() or "🇸🇪" in (protocol or ""):
+        flag = "🇸🇪 "
+    elif "RU" in proto_u.split() or "🇷🇺" in (protocol or ""):
+        flag = "🇷🇺 "
+
+    base = client_alias if client_alias else f"Конфигурация #{ip.split('.')[-1]}"
+    return f"{flag}{base} (#{ip.split('.')[-1]})"
 
 
 def _account_status_text(tg_user_id: int, username: str) -> str:
-    """Формирует текст дашборда (версия с Устройствами)."""
+    """Формирует текст дашборда (версия с Устройствами и статусом)."""
     devices = get_devices_by_tg_id(tg_user_id)
     if not devices:
         return "⚠️ Профиль не найден. Обратитесь к администратору."
@@ -63,10 +83,10 @@ def _account_status_text(tg_user_id: int, username: str) -> str:
                 exp_str = exp.strftime("%d.%m.%Y")
                 if days_left > 0:
                     status_net = "🔴 Ограничен" if any_punished else "🟢 Активен"
-                    date_line = f"📅 Оплачено до: {exp_str} (Осталось: {days_left} дн.)"
+                    date_line = f"📅 Оплачено до: <b>{exp_str}</b> (осталось {days_left} дн.)"
                 else:
                     status_net = "🔴 Просрочен"
-                    date_line = f"📅 Истекло: {exp_str} (Просрочено {abs(days_left)} дн. назад)"
+                    date_line = f"📅 Истекло: <b>{exp_str}</b> (просрочено {abs(days_left)} дн.)"
         except ValueError:
             status_net = "⚠️ Ошибка"
             date_line = ""
@@ -74,29 +94,65 @@ def _account_status_text(tg_user_id: int, username: str) -> str:
         status_net = "❓ Не задана"
         date_line = ""
 
-    dev_lines = "\n".join(f"🔹 {_device_name_display(d['ip_address'], d['client_alias'])}" for d in devices)
+    stats_by_ip = {}
+    try:
+        stats_by_ip = {s.get("ip"): s for s in get_vpn_stats()}
+    except Exception:
+        pass
+
+    dev_rows = []
+    for d in devices:
+        st = stats_by_ip.get(d["ip_address"], {})
+        dot = st.get("online_emoji", "🔹")
+        if dot == "⚫":
+            dot = "⚪"
+        proto = d["protocol"] or st.get("server_alias", "")
+        dev_rows.append(f"{dot} {html.escape(_device_name_display(d['ip_address'], d['client_alias'], proto))}")
+    dev_lines = "\n".join(dev_rows)
 
     lines = [
-        f"🛡 <b>Личный кабинет {cfg.project_name}</b>",
-        "━" * 20,
-        f"👤 Аккаунт: {username}",
-        f"🟢 Статус сети: {status_net}",
+        f"🛡 <b>Личный кабинет {html.escape(cfg.project_name)}</b>",
+        "────────────────────",
+        f"👤 Аккаунт: {html.escape(username)}",
+        f"📡 Статус: {status_net}",
     ]
     if date_line:
         lines.append(date_line)
+    dev_name = html.escape(cfg.developer_name)
+    dev_url = html.escape(cfg.developer_url, quote=True)
     lines += [
         "",
         "📱 <b>Ваши устройства:</b>",
         dev_lines,
-        "━" * 20,
-        "👇 Выберите действие в меню ниже:",
+        "────────────────────",
+        "Выберите действие или откройте веб-кабинет:",
+        f"🛠 <code>v{html.escape(cfg.version)}</code> · Разработчик: <a href='{dev_url}'>{dev_name}</a>",
     ]
     return "\n".join(lines)
 
 
+def _about_text() -> str:
+    """Формирует карточку информации о версии бота и разработчике."""
+    dev_name = html.escape(cfg.developer_name)
+    dev_url = html.escape(cfg.developer_url, quote=True)
+    return (
+        f"ℹ️ <b>О системе {html.escape(cfg.project_name)}</b>\n"
+        "────────────────────\n"
+        f"📦 Версия бота: <code>v{html.escape(cfg.version)}</code>\n"
+        f"👨‍💻 Разработчик: <a href='{dev_url}'>{dev_name}</a>\n"
+        f"🔗 Ссылка: <a href='{dev_url}'>{dev_url}</a>\n"
+        "📄 Лицензия: <code>AGPL-3.0</code>\n"
+        "────────────────────\n"
+        "<i>Управление AmneziaWG / Xray VPN и WebApp CRM.</i>"
+    )
+
+
 def _get_inline_menu():
-    """Новая сетка кнопок."""
+    """Единая inline-сетка меню клиента (с кнопкой Mini App)."""
     markup = InlineKeyboardMarkup(row_width=2)
+    app_url = _get_client_webapp_url()
+    if app_url:
+        markup.add(InlineKeyboardButton("🌐 Открыть личный кабинет", web_app=WebAppInfo(url=app_url)))
     markup.add(InlineKeyboardButton("💳 Оплатить / Продлить", callback_data="client_pay"))
     markup.add(
         InlineKeyboardButton("➕ Запросить устр-во (Скоро)", callback_data="client_req_device"),
@@ -106,6 +162,7 @@ def _get_inline_menu():
         InlineKeyboardButton("🛠 Инструкция", callback_data="client_howto"),
         InlineKeyboardButton("❓ Поддержка", callback_data="client_support"),
     )
+    markup.add(InlineKeyboardButton("ℹ️ О боте", callback_data="client_about"))
     return markup
 
 
@@ -176,32 +233,76 @@ def register(bot: telebot.TeleBot):
                 "name": f_name,
                 "username": u_name or f"ID:{uid}",
             }
+            unbound_markup = InlineKeyboardMarkup()
+            app_url = _get_client_webapp_url()
+            if app_url:
+                try:
+                    bot.set_chat_menu_button(
+                        chat_id=message.chat.id,
+                        menu_button=MenuButtonWebApp(type="web_app", text="Кабинет", web_app=WebAppInfo(url=app_url)),
+                    )
+                except Exception:
+                    pass
+                unbound_markup.add(InlineKeyboardButton("🌐 Открыть кабинет", web_app=WebAppInfo(url=app_url)))
             bot.send_message(
                 message.chat.id,
-                "👋 <b>Привет!</b>\n\n"
-                "Ваш профиль ещё не привязан.\n"
-                "Обратитесь к администратору — как только он настроит доступ, "
-                "напишите /start снова.",
+                f"👋 <b>Привет, {html.escape(f_name)}!</b>\n\n"
+                f"Ваш профиль ещё не привязан к VPN.\n"
+                f"Передайте администратору ваш ID: <code>{uid}</code>\n\n"
+                "Как только доступ будет настроен, нажмите /start снова.",
                 parse_mode="HTML",
-                reply_markup=_CLIENT_KEYBOARD,
+                reply_markup=unbound_markup if app_url else _CLIENT_KEYBOARD,
             )
             return
 
-        text = _account_status_text(uid, username)
+        app_url = _get_client_webapp_url()
+        if app_url:
+            try:
+                bot.set_chat_menu_button(
+                    chat_id=message.chat.id,
+                    menu_button=MenuButtonWebApp(type="web_app", text="Кабинет", web_app=WebAppInfo(url=app_url)),
+                )
+            except Exception:
+                pass
 
-        # Отправляем системное сообщение для обновления Reply-клавиатуры
-        bot.send_message(
-            message.chat.id,
-            "👋 Добро пожаловать! Главное меню обновлено.",
-            reply_markup=_CLIENT_KEYBOARD,
-        )
-        # Сразу показываем дашборд с inline-кнопками
+        text = _account_status_text(uid, username)
         bot.send_message(
             message.chat.id,
             text,
             reply_markup=_get_inline_menu(),
             parse_mode="HTML",
+            disable_web_page_preview=True,
         )
+
+    @bot.callback_query_handler(func=lambda c: c.data == "client_back_home")
+    @_gmo
+    @rate_limit(2)
+    def cb_client_back_home(call):
+        bot.answer_callback_query(call.id)
+        uid = call.from_user.id
+        username = (
+            f"@{call.from_user.username}" if call.from_user.username else call.from_user.first_name or "Клиент"
+        )
+        if not get_user_by_tg_id(uid):
+            return
+        text = _account_status_text(uid, username)
+        try:
+            bot.edit_message_text(
+                text,
+                call.message.chat.id,
+                call.message.message_id,
+                reply_markup=_get_inline_menu(),
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+            )
+        except Exception:
+            bot.send_message(
+                call.message.chat.id,
+                text,
+                reply_markup=_get_inline_menu(),
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+            )
 
     # ── Кнопка «👤 Профиль» ──────────────────────────────────────────────────
     @bot.message_handler(func=lambda m: m.text == "👤 Профиль")
@@ -231,10 +332,52 @@ def register(bot: telebot.TeleBot):
             text,
             reply_markup=_get_inline_menu(),
             parse_mode="HTML",
+            disable_web_page_preview=True,
+        )
+
+    @bot.callback_query_handler(func=lambda c: c.data == "client_about")
+    @_gmo
+    @rate_limit(2)
+    def cb_client_about(call):
+        bot.answer_callback_query(call.id)
+        back_markup = InlineKeyboardMarkup()
+        back_markup.add(InlineKeyboardButton("◀️ Назад в кабинет", callback_data="client_back_home"))
+        about = _about_text()
+        try:
+            bot.edit_message_text(
+                about,
+                call.message.chat.id,
+                call.message.message_id,
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+                reply_markup=back_markup,
+            )
+        except Exception:
+            bot.send_message(
+                call.message.chat.id,
+                about,
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+                reply_markup=back_markup,
+            )
+
+    @bot.message_handler(commands=["about"])
+    @_gmo
+    @rate_limit(2)
+    def cmd_about(message):
+        if message.chat.type != "private":
+            return
+        bot.send_message(
+            message.chat.id,
+            _about_text(),
+            parse_mode="HTML",
+            disable_web_page_preview=True,
         )
 
     # ── Кнопка «💳 Оплатить / Продлить» (inline) ─────────────────────────────
     @bot.callback_query_handler(func=lambda c: c.data == "client_pay")
+    @_gmo
+    @rate_limit(2)
     def cb_client_pay(call):
         bot.answer_callback_query(call.id)
         uid = call.from_user.id
@@ -245,9 +388,9 @@ def register(bot: telebot.TeleBot):
         msg = bot.send_message(
             call.message.chat.id,
             "💳 <b>Оплата подписки</b>\n\n"
-            f"🏦 Банк: {cfg.payment_bank}\n"
-            f"📱 Номер: <code>{cfg.payment_details}</code>\n\n"
-            f"💰 Стоимость: <code>{cfg.payment_amount}</code>\n\n"
+            f"🏦 Банк: {html.escape(str(cfg.payment_bank))}\n"
+            f"📱 Номер: <code>{html.escape(str(cfg.payment_details))}</code>\n\n"
+            f"💰 Стоимость: <code>{html.escape(str(cfg.payment_amount))}</code>\n\n"
             "После оплаты пришлите <b>фото чека</b> прямо в этот чат.\n"
             "<i>Текстовые сообщения не принимаются — только фото или скриншот.</i>\n"
             "<i>(Или нажмите «👤 Профиль» для отмены)</i>",
@@ -257,22 +400,40 @@ def register(bot: telebot.TeleBot):
 
     # ── Кнопка «🛠 Инструкция по подключению» (inline) ──────────────────────
     @bot.callback_query_handler(func=lambda c: c.data == "client_howto")
+    @_gmo
+    @rate_limit(2)
     def cb_client_howto(call):
         bot.answer_callback_query(call.id)
-        bot.send_message(
-            call.message.chat.id,
+        back_markup = InlineKeyboardMarkup()
+        back_markup.add(InlineKeyboardButton("◀️ Назад в кабинет", callback_data="client_back_home"))
+        howto_text = (
             "🛠 <b>Инструкция по подключению:</b>\n\n"
             "1️⃣ Установите приложение AmneziaVPN\n"
             "   🍏 iOS: <a href='https://apps.apple.com/us/app/amneziavpn/id1600529900'>AmneziaVPN</a> для всех | <a href='https://apps.apple.com/ru/app/defaultvpn/id6744725017'>Default VPN</a> для РУ\n"
-            "   🤖 Android: <a href='https://play.google.com/store/apps/details?id=org.amnezia.vpn'>Google Play</a> для всех | <a href='https://github.com/amnezia-vpn/amnezia-client/releases/tag/4.8.15.4'>GitHub (APK)</a>\n"
-            "   💻 ПК: <a href='https://amnezia.org/'>Windows / macOS</a>\n\n"
+            "   🤖 Android: <a href='https://play.google.com/store/apps/details?id=org.amnezia.vpn'>Google Play</a> для всех | <a href='https://github.com/amnezia-vpn/amnezia-client'>GitHub (APK)</a>\n"
+            "   💻 ПК: <a href='https://amnezia.org/'>Windows / macOS</a> | <a href='https://github.com/amnezia-vpn/amnezia-client'>GitHub</a>\n\n"
             "2️⃣ Откройте приложение → «➕» → «Импорт из файла или QR»\n\n"
             "3️⃣ Используйте конфиг, выданный администратором\n\n"
             "4️⃣ Нажмите «Подключить» — готово!\n\n"
-            "❓ Если возникли вопросы — обратитесь к администратору.",
-            parse_mode="HTML",
-            disable_web_page_preview=True,
+            "❓ Если возникли вопросы — обратитесь в поддержку."
         )
+        try:
+            bot.edit_message_text(
+                howto_text,
+                call.message.chat.id,
+                call.message.message_id,
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+                reply_markup=back_markup,
+            )
+        except Exception:
+            bot.send_message(
+                call.message.chat.id,
+                howto_text,
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+                reply_markup=back_markup,
+            )
 
     # ── Приём фото чека ───────────────────────────────────────────────────────
     def _receive_receipt(message, tg_user_id: int):
@@ -286,8 +447,8 @@ def register(bot: telebot.TeleBot):
         if not message.photo and not message.document:
             msg = bot.reply_to(
                 message,
-                "⚠️ Пожалуйста, пришлите именно *фото* или скриншот чека (не текст).\n"
-                "<i>(Или нажмите «👤 Профиль» для отмены)</i>",
+                "⚠️ Пожалуйста, пришлите именно <b>фото</b> или скриншот чека (не текст).\n"
+                "<i>(Или нажмите «👤 Профиль» / «/start» для отмены)</i>",
                 parse_mode="HTML",
             )
             bot.register_next_step_handler(msg, _receive_receipt, tg_user_id)
@@ -307,11 +468,11 @@ def register(bot: telebot.TeleBot):
             exp_str = paid_until or "—"
 
         caption = (
-            f"🧾 <b>Новый чек на оплату</b>\n\n"
-            f"👤 {name} ({uname})\n"
+            "🧾 <b>Новый чек на оплату</b>\n\n"
+            f"👤 {html.escape(name)} ({html.escape(uname)})\n"
             f"🆔 TG ID: <code>{tg_user_id}</code>\n"
             f"📱 Устройств: <b>{dev_count}</b>\n"
-            f"📅 Текущий срок: <code>{exp_str}</code>"
+            f"📅 Текущий срок: <code>{html.escape(str(exp_str))}</code>"
         )
 
         # Кнопки для администратора
@@ -322,17 +483,18 @@ def register(bot: telebot.TeleBot):
             InlineKeyboardButton("❌ Отклонить", callback_data=f"pay_no|{tg_user_id}"),
         )
 
-        try:
-            if message.photo:
-                bot.send_photo(
-                    cfg.admin_id, message.photo[-1].file_id, caption=caption, reply_markup=markup, parse_mode="HTML"
-                )
-            else:
-                bot.send_document(
-                    cfg.admin_id, message.document.file_id, caption=caption, reply_markup=markup, parse_mode="HTML"
-                )
-        except Exception as e:
-            logger.error(f"Ошибка пересылки чека: {e}")
+        for aid in cfg.admin_ids:
+            try:
+                if message.photo:
+                    bot.send_photo(
+                        aid, message.photo[-1].file_id, caption=caption, reply_markup=markup, parse_mode="HTML"
+                    )
+                else:
+                    bot.send_document(
+                        aid, message.document.file_id, caption=caption, reply_markup=markup, parse_mode="HTML"
+                    )
+            except Exception as e:
+                logger.error(f"Ошибка пересылки чека admin_id={aid}: {e}")
 
         bot.reply_to(
             message,
@@ -436,6 +598,8 @@ def register(bot: telebot.TeleBot):
 
     # ── Запрос нового устройства ─────────────────────────────────────────────
     @bot.callback_query_handler(func=lambda c: c.data == "client_req_device")
+    @_gmo
+    @rate_limit(2)
     def cb_req_device(call):
         bot.answer_callback_query(
             call.id,
@@ -445,9 +609,9 @@ def register(bot: telebot.TeleBot):
         )
 
     # ── Переименование устройства ─────────────────────────────────────────────
-    from vpn_engine import sanitize_alias
-
     @bot.callback_query_handler(func=lambda c: c.data == "client_rename_list")
+    @_gmo
+    @rate_limit(2)
     def cb_rename_list(call):
         bot.answer_callback_query(call.id)
         uid = call.from_user.id
@@ -464,8 +628,9 @@ def register(bot: telebot.TeleBot):
             # Если несколько, даем выбрать
             markup = InlineKeyboardMarkup(row_width=1)
             for d in devices:
-                name = _device_name_display(d["ip_address"], d["client_alias"])
+                name = _device_name_display(d["ip_address"], d["client_alias"], d["protocol"] or "")
                 markup.add(InlineKeyboardButton(name, callback_data=f"client_rename_do|{d['ip_address']}"))
+            markup.add(InlineKeyboardButton("◀️ Назад в кабинет", callback_data="client_back_home"))
             bot.edit_message_text(
                 "✏️ Выберите устройство для переименования:",
                 call.message.chat.id,
@@ -474,8 +639,14 @@ def register(bot: telebot.TeleBot):
             )
 
     @bot.callback_query_handler(func=lambda c: c.data.startswith("client_rename_do|"))
+    @_gmo
+    @rate_limit(2)
     def cb_rename_do(call):
-        ip = call.data.split("|")[1]
+        parts = call.data.split("|", 1)
+        ip = parts[1] if len(parts) == 2 else ""
+        if not validate_vpn_ip(ip) or not any(d["ip_address"] == ip for d in get_devices_by_tg_id(call.from_user.id)):
+            bot.answer_callback_query(call.id, "⛔ Устройство не найдено или не принадлежит вам.", show_alert=True)
+            return
         bot.answer_callback_query(call.id)
         _ask_new_name(bot, call.message.chat.id, ip)
 
@@ -490,17 +661,23 @@ def register(bot: telebot.TeleBot):
     def _process_rename(message, ip):
         if message.text == "👤 Профиль" or not message.text:
             return  # Выход, если юзер передумал и нажал кнопку профиля
+        uid = getattr(getattr(message, "from_user", None), "id", 0)
+        if not validate_vpn_ip(ip) or not any(d["ip_address"] == ip for d in get_devices_by_tg_id(uid)):
+            bot.send_message(message.chat.id, "⛔ Ошибка доступа: устройство не принадлежит вашему профилю.")
+            return
 
         clean_name = sanitize_alias(message.text)
         update_user_field(ip, "client_alias", clean_name)
         log_audit("CLIENT_RENAME", target_ip=ip, details=f"new_client_alias={clean_name}")
 
-        bot.send_message(message.chat.id, f"✅ Устройство переименовано в <b>{clean_name}</b>!", parse_mode="HTML")
+        bot.send_message(message.chat.id, f"✅ Устройство переименовано в <b>{html.escape(clean_name)}</b>!", parse_mode="HTML")
         # Вызываем дашборд заново, чтобы обновить текст
         cmd_start_client(message)
 
     # ── Поддержка (Helpdesk) — ТИКЕТ-СИСТЕМА ─────────────────────────────────
     @bot.callback_query_handler(func=lambda c: c.data == "client_support")
+    @_gmo
+    @rate_limit(3)
     def cb_support(call):
         uid = call.from_user.id
         bot.answer_callback_query(call.id)
@@ -520,22 +697,24 @@ def register(bot: telebot.TeleBot):
             return
 
         # Открываем новый тикет (ticket is created in msg_ticket_relay)
-        uname = f"@{call.from_user.username}" if call.from_user.username else call.from_user.first_name
+        uname = f"@{call.from_user.username}" if call.from_user.username else (call.from_user.first_name or f"ID:{uid}")
 
         # Кнопка закрытия тикета для админа
         admin_markup = InlineKeyboardMarkup()
         admin_markup.add(InlineKeyboardButton("❌ Закрыть тикет", callback_data=f"admin_close_ticket|{uid}"))
         admin_markup.add(InlineKeyboardButton("💬 Ответить", callback_data=f"admin_reply_ticket|{uid}"))
 
-        bot.send_message(
-            cfg.admin_id,
-            f"🎟️ <b>Новый тикет поддержки открыт!</b>\n\n"
-            f"👤 Клиент: {uname}\n"
-            f"🆔 TG ID: <code>{uid}</code>\n\n"
-            f"<i>Сообщения клиента будут пересылаться сюда автоматически, пока тикет открыт.</i>",
-            parse_mode="HTML",
-            reply_markup=admin_markup,
-        )
+        for aid in cfg.admin_ids:
+            with contextlib.suppress(Exception):
+                bot.send_message(
+                    aid,
+                    "🎟️ <b>Новый тикет поддержки открыт!</b>\n\n"
+                    f"👤 Клиент: {html.escape(uname)}\n"
+                    f"🆔 TG ID: <code>{uid}</code>\n\n"
+                    "<i>Сообщения клиента будут пересылаться сюда автоматически, пока тикет открыт.</i>",
+                    parse_mode="HTML",
+                    reply_markup=admin_markup,
+                )
 
         # Кнопка закрытия для клиента
         client_markup = InlineKeyboardMarkup()
@@ -554,6 +733,8 @@ def register(bot: telebot.TeleBot):
 
     # ── Закрытие тикета клиентом ──────────────────────────────────────────────
     @bot.callback_query_handler(func=lambda c: c.data == "client_close_ticket")
+    @_gmo
+    @rate_limit(2)
     def cb_client_close_ticket(call):
         uid = call.from_user.id
         bot.answer_callback_query(call.id)
@@ -562,33 +743,39 @@ def register(bot: telebot.TeleBot):
         if tid:
             _close_ticket_db(tid)
 
-        bot.edit_message_reply_markup(call.message.chat.id, call.message.message_id, reply_markup=None)
+        with contextlib.suppress(Exception):
+            bot.edit_message_reply_markup(call.message.chat.id, call.message.message_id, reply_markup=None)
         bot.send_message(
             call.message.chat.id,
             "✅ <b>Тикет закрыт!</b>\n\nРады, что смогли помочь. Если возникнут ещё вопросы — всегда можете обратиться! 😊",
             parse_mode="HTML",
         )
-        bot.send_message(
-            cfg.admin_id,
-            f"✅ <b>Тикет закрыт клиентом</b> (ID: <code>{uid}</code>). Проблема решена.",
-            parse_mode="HTML",
-        )
+        for aid in cfg.admin_ids:
+            with contextlib.suppress(Exception):
+                bot.send_message(
+                    aid,
+                    f"✅ <b>Тикет закрыт клиентом</b> (ID: <code>{uid}</code>). Проблема решена.",
+                    parse_mode="HTML",
+                )
         log_audit("SUPPORT_TICKET_CLOSE", details=f"tg_id={uid}, closed_by=client")
 
     # ── Закрытие тикета админом ───────────────────────────────────────────────
     @bot.callback_query_handler(func=lambda c: c.data.startswith("admin_close_ticket|"))
+    @admin_only_callback
     def cb_admin_close_ticket(call):
-        if call.from_user.id != cfg.admin_id:
-            return
         bot.answer_callback_query(call.id)
-        uid = int(call.data.split("|")[1])
+        try:
+            uid = int(call.data.split("|", 1)[1])
+        except (IndexError, ValueError):
+            return
         from database import get_tickets as _gt, close_ticket as _ct
         for _t in _gt(status='open'):
             if _t['tg_user_id'] == uid:
                 _ct(_t['id'])
                 break
 
-        bot.edit_message_reply_markup(call.message.chat.id, call.message.message_id, reply_markup=None)
+        with contextlib.suppress(Exception):
+            bot.edit_message_reply_markup(call.message.chat.id, call.message.message_id, reply_markup=None)
         bot.send_message(
             uid,
             "🎟️ <b>Ваш тикет закрыт администратором.</b>\n\n"
@@ -596,21 +783,23 @@ def register(bot: telebot.TeleBot):
             parse_mode="HTML",
         )
         bot.send_message(call.message.chat.id, f"✅ Тикет ID <code>{uid}</code> закрыт.", parse_mode="HTML")
-        log_audit("SUPPORT_TICKET_CLOSE", details=f"tg_id={uid}, closed_by=admin")
+        log_audit("SUPPORT_TICKET_CLOSE", details=f"tg_id={uid}, closed_by=admin", admin_id=call.from_user.id)
 
     # ── Перехват сообщений клиента для открытого тикета ───────────────────────
     @bot.message_handler(
         func=lambda m: (
             m.chat.type == "private"
             and getattr(m, 'text', '') not in ["👤 Профиль", "/start"]
-            and m.from_user.id != cfg.admin_id
+            and m.from_user.id not in cfg.admin_ids
             and not (m.text and m.text.startswith('/'))
         ),
         content_types=["text", "photo", "document"],
     )
+    @_gmo
+    @rate_limit(2)
     def msg_ticket_relay(message):
         uid = message.from_user.id
-        uname = f"@{message.from_user.username}" if message.from_user.username else message.from_user.first_name
+        uname = f"@{message.from_user.username}" if message.from_user.username else (message.from_user.first_name or f"ID:{uid}")
 
         text = message.text or message.caption or "Медиафайл"
 
@@ -625,42 +814,48 @@ def register(bot: telebot.TeleBot):
         admin_markup.add(InlineKeyboardButton("❌ Закрыть", callback_data=f"admin_close_ticket|{uid}"))
         admin_markup.add(InlineKeyboardButton("💬 Ответить (Telegram)", callback_data=f"admin_reply_ticket|{uid}"))
 
-        header = f"🎟 <b>Тикет #{ticket_id} | {uname}</b> (<code>{uid}</code>)\n"
-        try:
-            if message.text:
-                bot.send_message(
-                    cfg.admin_id, f"{header}\n💬 {message.text}", parse_mode="HTML", reply_markup=admin_markup
-                )
-            elif message.photo:
-                bot.send_photo(
-                    cfg.admin_id,
-                    message.photo[-1].file_id,
-                    caption=f"{header}\n💬 {message.caption or ''}",
-                    parse_mode="HTML",
-                    reply_markup=admin_markup,
-                )
-            elif message.document:
-                bot.send_document(
-                    cfg.admin_id,
-                    message.document.file_id,
-                    caption=f"{header}\n💬 {message.caption or ''}",
-                    parse_mode="HTML",
-                    reply_markup=admin_markup,
-                )
+        header = f"🎟 <b>Тикет #{ticket_id} | {html.escape(uname)}</b> (<code>{uid}</code>)\n"
+        sent_ok = False
+        for aid in cfg.admin_ids:
+            try:
+                if message.text:
+                    bot.send_message(
+                        aid,
+                        f"{header}\n💬 {html.escape(message.text)}",
+                        parse_mode="HTML",
+                        reply_markup=admin_markup,
+                    )
+                elif message.photo:
+                    bot.send_photo(
+                        aid,
+                        message.photo[-1].file_id,
+                        caption=f"{header}\n💬 {html.escape(message.caption or '')}",
+                        parse_mode="HTML",
+                        reply_markup=admin_markup,
+                    )
+                elif message.document:
+                    bot.send_document(
+                        aid,
+                        message.document.file_id,
+                        caption=f"{header}\n💬 {html.escape(message.caption or '')}",
+                        parse_mode="HTML",
+                        reply_markup=admin_markup,
+                    )
+                sent_ok = True
+            except Exception as e:
+                logger.error(f"Ошибка пересылки сообщения тикета admin_id={aid}: {e}")
 
-            # If no open ticket existed before, notify user
-            if not _has_open_ticket_before:
-                bot.reply_to(message, "📩 Ваш тикет создан и отправлен в поддержку! Ожидайте ответа администратора.")
-
-        except Exception as e:
-            logger.error(f"Ошибка пересылки сообщения тикета: {e}")
+        if sent_ok and not _has_open_ticket_before:
+            bot.reply_to(message, "📩 Ваш тикет создан и отправлен в поддержку! Ожидайте ответа администратора.")
 
     @bot.callback_query_handler(func=lambda c: c.data.startswith("admin_reply_ticket|"))
+    @admin_only_callback
     def cb_admin_reply_ticket(call):
-        if call.from_user.id != cfg.admin_id:
-            return
         bot.answer_callback_query(call.id)
-        tg_id = call.data.split("|")[1]
+        try:
+            tg_id = int(call.data.split("|", 1)[1])
+        except (IndexError, ValueError):
+            return
         msg = bot.send_message(
             call.message.chat.id,
             f"✍️ <b>Введите ответ для пользователя</b> <code>{tg_id}</code>\n"
@@ -670,12 +865,12 @@ def register(bot: telebot.TeleBot):
         bot.register_next_step_handler(msg, _process_admin_reply, tg_id)
 
     def _process_admin_reply(message, tg_id):
+        if getattr(getattr(message, "from_user", None), "id", 0) not in cfg.admin_ids:
+            return
         if message.text == "👤 Профиль":
             return
         if not message.text and not message.document and not message.photo:
             return
-
-        import re
 
         def extract_ip(text: str):
             match = re.search(r"Address\s*=\s*([0-9\.]+)(?:/[0-9]+)?", text)
@@ -690,7 +885,7 @@ def register(bot: telebot.TeleBot):
             if message.text:
                 found_ip = extract_ip(message.text)
                 bot.send_message(
-                    tg_id_int, f"📩 <b>Сообщение от администратора:</b>\n\n{message.text}", parse_mode="HTML"
+                    tg_id_int, f"📩 <b>Сообщение от администратора:</b>\n\n{html.escape(message.text)}", parse_mode="HTML"
                 )
             elif message.document:
                 file_info = bot.get_file(message.document.file_id)
@@ -703,14 +898,14 @@ def register(bot: telebot.TeleBot):
                 bot.send_document(
                     tg_id_int,
                     message.document.file_id,
-                    caption=f"📩 <b>Файл от администратора:</b>\n\n{message.caption or ''}",
+                    caption=f"📩 <b>Файл от администратора:</b>\n\n{html.escape(message.caption or '')}",
                     parse_mode="HTML",
                 )
             elif message.photo:
                 bot.send_photo(
                     tg_id_int,
                     message.photo[-1].file_id,
-                    caption=f"📩 <b>Фото от администратора:</b>\n\n{message.caption or ''}",
+                    caption=f"📩 <b>Фото от администратора:</b>\n\n{html.escape(message.caption or '')}",
                     parse_mode="HTML",
                 )
 
@@ -724,7 +919,7 @@ def register(bot: telebot.TeleBot):
             except Exception as _te:
                 logger.warning(f"Не удалось записать ответ администратора в тикет: {_te}")
 
-            if found_ip:
+            if found_ip and validate_vpn_ip(found_ip):
                 bind_tg_to_ip(found_ip, tg_id_int)
                 devices = get_devices_by_tg_id(tg_id_int)
                 main_dev = next((d for d in devices if d["ip_address"] != found_ip and d["paid_until"]), None)
@@ -735,8 +930,8 @@ def register(bot: telebot.TeleBot):
 
                 bot.send_message(
                     message.chat.id,
-                    f"✅ Ответ отправлен и IP `{found_ip}` автоматически привязан как дополнительное устройство!",
-                    parse_mode="Markdown",
+                    f"✅ Ответ отправлен и IP <code>{html.escape(found_ip)}</code> автоматически привязан как дополнительное устройство!",
+                    parse_mode="HTML",
                 )
                 # Уведомляем клиента, чтобы он обновил дашборд
                 bot.send_message(

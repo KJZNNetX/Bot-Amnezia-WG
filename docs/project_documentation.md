@@ -5,10 +5,10 @@
 ## 1. Инфраструктура и Хостинг
 
 Система развернута на двух VPS-нодах: **SE1 (Primary / Bot + WebApp + Exit)** и **RU (Bridge / Entry VPN Node)**.
-Детальная карта сервисов, портов, контейнеров, бэкапов и применённого харденинга приведена в [servers_infrastructure.md](./servers_infrastructure.md).
+> Детальная карта ваших серверов, портов, контейнеров и правил харденинга должна храниться локально в закрытом файле (например, `docs/private/servers_infrastructure.md`, исключённом из Git).
 
-*   **Директория проекта (SE1):** `/home/vpn_bot_user/vpn_bot/`
-*   **Конфигурация:** секреты (`BOT_TOKEN`, `ADMIN_ID`/`ADMIN_IDS`, `WEBHOOK_SECRET`, `ADMIN_API_KEY`, `BACKUP_ENCRYPTION_KEY`, `NODE_1`, `NODE_2`) хранятся в `/home/vpn_bot_user/vpn_bot/.env` (`0600`).
+*   **Директория проекта (управляющий узел):** `/opt/vpn_bot/` (или домашняя директория сервисного пользователя)
+*   **Конфигурация:** секреты (`BOT_TOKEN`, `ADMIN_ID`/`ADMIN_IDS`, `WEBHOOK_SECRET`, `ADMIN_API_KEY`, `BACKUP_ENCRYPTION_KEY`, `CF_VLESS_UUID`, `NODE_1`, `NODE_2`) хранятся в `.env` (`0600`).
 
 > ⚠️ IP-адреса серверов и приватные ключи не публикуются в документации из соображений безопасности.
 
@@ -16,18 +16,18 @@
 На **SE1**:
 1.  `vpn-bot.service` — Telegram-бот (`bot.py`, webhook/polling, клиентское меню, inline-админка).
 2.  `vpn-webapp.service` — FastAPI бэкенд для Admin CRM и Client Mini App `/client` (`uvicorn` на `127.0.0.1:8080`, планировщик `tasks.py`).
-3.  `cloudflared.service` — Cloudflare Quick Tunnel для WebApp + `ExecStartPost=/usr/local/bin/cf_url_updater.sh` (`root:root`, автосинхронизация `WEBHOOK_URL`).
-4.  `cloudflared-vpn.service` — Cloudflare Quick Tunnel для VLESS-WS VPN (`127.0.0.1:2082`) + `/usr/local/bin/cf_vpn_url_updater.sh` (`root:root`).
-5.  `haproxy.service`, `nginx.service` (`127.0.0.1:8880` decoy + `/sub/` + `/redacted-proxy-path/`), `dnsmasq.service`, `fail2ban.service`, `docker.service`.
+3.  `cloudflared.service` — Cloudflare Quick Tunnel для WebApp + скрипт автообновления `WEBHOOK_URL` (`root:root`).
+4.  `cloudflared-vpn.service` — Cloudflare Quick Tunnel для VLESS-WS VPN (`127.0.0.1:2082`) + автообновление URL (`root:root`).
+5.  `haproxy.service`, `nginx.service` (`127.0.0.1:8880` decoy + `/sub/` + приватный прокси-путь), `dnsmasq.service`, `fail2ban.service`, `docker.service`.
 6.  *Отключено в целях безопасности:* `cloudflared-3xui.service` (прямой туннель в админку 3X-UI) остановлен и отключён; легаси-юнит `cloudflared-tunnel.service` удалён.
 
 На **RU**:
-1.  `awg-monitor.service` — скрипт `/usr/local/bin/awg_monitor.sh` (`chmod 700`, PID в `/run/xray_last_pid`), мониторинг клиентов и PID Xray.
+1.  `awg-monitor.service` — скрипт мониторинга (`chmod 700`), отслеживание клиентов и PID Xray.
 2.  `dnsmasq.service` (`10.8.1.0:53`), `fail2ban.service`, `docker.service` (`amnezia-awg2`, `xray`), `unattended-upgrades.service`.
 
 ### Безопасность хостов (аудит 2026-12-03)
-*   SSH на нестандартных портах (`2223` на SE1, `2222` на RU), вход только по `ssh-ed25519` ключам (`PasswordAuthentication no` в `/etc/ssh/sshd_config.d/50-cloud-init.conf` и `00-security-hardening.conf`), `PermitRootLogin no`, `X11Forwarding no`, `AllowAgentForwarding no`, `LogLevel VERBOSE`, `MaxAuthTries 3`.
-*   UFW (`DROP` по умолчанию) + очистка обходных правил в `/etc/iptables/rules.v4`: порт `20530/tcp` (панель 3X-UI) закрыт полностью (включая доступ со стороны RU), доступ к панели осуществляется только через SSH-туннель (`ssh -L 20530:127.0.0.1:20530 ...`) или локальный Nginx.
+*   SSH на нестандартных портах (`<SSH_PORT>`), вход только по `ssh-ed25519` ключам (`PasswordAuthentication no` в конфигах `sshd_config.d`), `PermitRootLogin no`, `X11Forwarding no`, `AllowAgentForwarding no`, `LogLevel VERBOSE`, `MaxAuthTries 3`.
+*   UFW (`DROP` по умолчанию) + очистка обходных правил в `/etc/iptables/rules.v4`: порт панели 3X-UI (`<XUI_PORT>/tcp`) закрыт извне полностью, доступ осуществляется только через SSH-туннель (`ssh -L <XUI_PORT>:127.0.0.1:<XUI_PORT> ...`) или локальный Nginx.
 *   Ядро и ОС (`Lynis` index: **SE1 = 64**, **RU = 65**): отключены core dumps (`* hard core 0`, `fs.suid_dumpable = 0`), ограничены `kptr_restrict = 2` и `dmesg_restrict = 1`, отключены модули `dccp/sctp/rds/tipc`.
 *   Fail2Ban (`/etc/fail2ban/jail.local`, `/etc/fail2ban/jail.d/custom-ssh.conf` с правами `root:root 644`).
 
@@ -35,7 +35,7 @@
 
 ## 2. Структура файлов
 
-Все файлы проекта находятся в папке `/home/vpn_bot_user/vpn_bot/`. Виртуальное окружение Python находится в `.venv/`.
+Все файлы проекта находятся в рабочей директории бота (например, `/opt/vpn_bot/`). Виртуальное окружение Python находится в `.venv/`.
 
 ### Бэкенд и База Данных (Корень проекта)
 *   `bot.py` — Точка входа для Telegram-бота (инициализация `telebot`, graceful shutdown, single-instance lock, экспоненциальный backoff).
@@ -232,7 +232,7 @@
   * Экранирование `html.escape()` в HTML-сообщениях бота и тикетов; валидация и `shlex.quote` интерфейса в `vpn/qos.py`.
 * **SQL-инъекции и CSV:** параметризованные SQLite-запросы, whitelist `ALLOWED_FIELDS`, защита от CSV formula injection.
 * **Бэкапы:**
-  * Локально: `scripts/backup.sh` и `/usr/local/bin/se-daily-backup.sh` (горячий `.backup` `vpn_bot.db` + `x-ui.db` + `configs` в `~/backups`, права `0600`, ротация 14 дней).
+  * Локально: `scripts/backup.sh` и системный cron/скрипт бэкапа (горячий `.backup` `vpn_bot.db` + `x-ui.db` + `configs` в `~/backups`, права `0600`, ротация 14 дней).
   * В Telegram (`tasks.py` `send_backup_archive`): горячий SQLite `.backup` упаковывается в `.tar.gz.gpg` (GPG AES-256 с ключом `BACKUP_ENCRYPTION_KEY`); без ключа отправка открытых `.db` блокируется.
 
 ---
@@ -241,7 +241,7 @@
 
 ### Установка зависимостей
 ```bash
-cd /home/vpn_bot_user/vpn_bot
+cd /path/to/vpn_bot
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
@@ -249,7 +249,7 @@ pip install -r requirements.txt
 
 ### Обновление кода
 ```bash
-cd /home/vpn_bot_user/vpn_bot
+cd /path/to/vpn_bot
 # Внести изменения в код
 git add -A && git commit -m "описание изменений"
 sudo systemctl restart vpn-bot.service vpn-webapp.service

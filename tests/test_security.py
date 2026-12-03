@@ -339,13 +339,45 @@ def test_client_bot_rename_idor_blocked(monkeypatch):
 
 
 def test_bot_version_and_developer_info():
-    """Проверка версии 1.0.0 и информации о разработчике в боте."""
+    """Проверка версии 1.1.0 и информации о разработчике в боте."""
     import handlers.client as client_mod
 
-    assert cfg.version == "1.0.0"
+    assert cfg.version == "1.1.0"
     assert cfg.developer_name
     assert cfg.developer_url.startswith("https://")
     about = client_mod._about_text()
-    assert "v1.0.0" in about
+    assert "v1.1.0" in about
     assert cfg.developer_name in about
     assert cfg.developer_url in about
+
+
+def test_node_agent_allowlists_and_validation():
+    """mTLS Node-Agent должен отклонять неразрешённые контейнеры, интерфейсы, ключи и команды."""
+    from agent import node_agent
+
+    code, resp = node_agent.handle_vpn_op({"op": "show_all_dump", "container": "evil;rm -rf /"})
+    assert code == 403 and resp["ok"] is False
+
+    code, resp = node_agent.handle_vpn_op({"op": "show_dump", "container": "amnezia-awg2", "iface": "awg0;id"})
+    assert code == 400 and resp["ok"] is False
+
+    code, resp = node_agent.handle_vpn_op({"op": "show_dump", "container": "amnezia-awg2", "wg_cmd": "bash"})
+    assert code == 400 and resp["ok"] is False
+
+    code, resp = node_agent.handle_vpn_op({
+        "op": "remove_peer", "container": "amnezia-awg2", "iface": "awg0", "pubkey": "not_a_key;id"
+    })
+    assert code == 400 and resp["ok"] is False
+
+    code, resp = node_agent.handle_vpn_op({
+        "op": "tc_apply", "container": "amnezia-awg2", "iface": "awg0", "ip": "192.168.1.5", "speed": "50"
+    })
+    assert code == 400 and resp["ok"] is False
+
+    code, resp = node_agent.handle_vpn_op({
+        "op": "tc_apply", "container": "amnezia-awg2", "iface": "awg0", "ip": "10.8.1.5", "speed": "999;id"
+    })
+    assert code == 400 and resp["ok"] is False
+
+    code, resp = node_agent.handle_vpn_op({"op": "exec_shell", "container": "amnezia-awg2"})
+    assert code == 400 and resp["ok"] is False

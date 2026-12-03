@@ -9,7 +9,8 @@ mkdir -p "$BACKUP_DIR"
 chmod 700 "$BACKUP_DIR"
 
 DATE=$(date +%Y-%m-%d_%H%M%S)
-DATA_DIR="/home/vpn_bot_user/vpn_bot/data"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DATA_DIR="${SCRIPT_DIR}/data"
 
 # 1. Горячий бэкап SQLite базы
 if [ -f "${DATA_DIR}/vpn_bot.db" ]; then

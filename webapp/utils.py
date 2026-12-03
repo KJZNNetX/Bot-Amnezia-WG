@@ -35,9 +35,9 @@ def _generate_qr_b64(text: str) -> str:
 
 
 def _clean_host(raw_host: str) -> str:
-    """Очищает хост от vpn_remote@/user@ и заменяет local на публичный IP сервера."""
+    """Очищает хост от user@ и заменяет local на публичный IP сервера."""
     if not raw_host or raw_host == "local":
-        target = cfg.se_host or os.getenv("SE_HOST") or "198.51.100.20"
+        target = cfg.se_host or os.getenv("SE_HOST") or ""
         return target.split("@")[-1].strip()
     return raw_host.split("@")[-1].strip()
 

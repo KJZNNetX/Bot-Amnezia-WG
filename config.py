@@ -24,7 +24,7 @@ if not os.path.exists(env_path):
 
 load_dotenv(env_path)
 
-BOT_VERSION = "1.0.0"
+BOT_VERSION = "1.1.0"
 
 
 def _require(key: str) -> str:
@@ -49,8 +49,13 @@ class Config:
     admin_api_key: str = field(default_factory=lambda: os.getenv("ADMIN_API_KEY", ""))
     backup_encryption_key: str = field(default_factory=lambda: os.getenv("BACKUP_ENCRYPTION_KEY", ""))
     cf_vless_uuid: str = field(
-        default_factory=lambda: os.getenv("CF_VLESS_UUID", "00000000-0000-0000-0000-000000000000")
+        default_factory=lambda: os.getenv("CF_VLESS_UUID", "")
     )
+
+    # --- mTLS Node Agent ---
+    node_agent_ca: str = field(default_factory=lambda: os.getenv("NODE_AGENT_CA", ""))
+    node_agent_cert: str = field(default_factory=lambda: os.getenv("NODE_AGENT_CERT", ""))
+    node_agent_key: str = field(default_factory=lambda: os.getenv("NODE_AGENT_KEY", ""))
 
     # --- Опциональные: второй (RU) сервер ---
     ru_host: str = field(default_factory=lambda: os.getenv("RU_HOST", ""))
@@ -193,6 +198,10 @@ class Config:
             if host == "local":
                 port = None
 
+            agent_url = (os.getenv(f"{prefix}_AGENT", "") or "").strip().rstrip("/")
+            if host == "local":
+                agent_url = ""
+
             key = (host, container)
             if key in seen:
                 continue
@@ -207,6 +216,7 @@ class Config:
                 "host": host,
                 "port": port,
                 "user": user,
+                "agent_url": agent_url,
             })
 
         if nodes:

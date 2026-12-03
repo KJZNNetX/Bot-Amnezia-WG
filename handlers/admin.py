@@ -14,6 +14,7 @@ UX-улучшения v2:
 """
 
 import contextlib
+import html
 import os
 import subprocess
 from datetime import datetime
@@ -250,37 +251,60 @@ def register(bot: telebot.TeleBot):
 
 # ── /start — админка ────────────────────────────────────────────────────
     def _build_admin_dashboard():
+        from database import get_pending_tg_users, get_tickets
+        from vpn_engine import get_node_metrics
+
         stats = get_vpn_stats()
         total = len(stats)
         online = sum(1 for s in stats if s.get("online_emoji", "") in ("🟢", "🟡"))
+        open_tickets = len(get_tickets(status="open"))
+        waiting_cnt = len(get_pending_tg_users())
 
         local_cpu = psutil.cpu_percent(interval=None)
         local_ram = psutil.virtual_memory().percent
 
         nodes_lines = []
         for node in cfg.vpn_containers:
-            alias = node.get("alias") or node.get("name") or "Node"
+            alias = html.escape(str(node.get("alias") or node.get("name") or "Node"))
             if node.get("host") == "local":
-                nodes_lines.append(f"{alias}\n   └ 🟢 🖥 `{local_cpu:.0f}%` CPU  |  💾 `{local_ram:.0f}%` RAM")
+                nodes_lines.append(f"• <b>{alias}</b>\n   🟢 CPU <code>{local_cpu:.0f}%</code> · RAM <code>{local_ram:.0f}%</code>")
             else:
-                nodes_lines.append(f"{alias}\n   └ 🟢 Активен")
+                m = None
+                try:
+                    m = get_node_metrics(node)
+                except Exception:
+                    m = None
+                if m:
+                    nodes_lines.append(
+                        f"• <b>{alias}</b>\n   🟢 CPU <code>{float(m.get('cpu') or 0):.0f}%</code> · RAM <code>{float(m.get('ram') or 0):.0f}%</code>"
+                    )
+                else:
+                    nodes_lines.append(f"• <b>{alias}</b>\n   🔴 Офлайн / недоступен")
 
-        nodes_block = "\n".join(nodes_lines) if nodes_lines else "   └ Ноды не настроены"
+        nodes_block = "\n".join(nodes_lines) if nodes_lines else "• Ноды не настроены"
         now_str = datetime.now().strftime("%d.%m.%Y  %H:%M")
 
+        alerts_line = ""
+        if open_tickets or waiting_cnt:
+            alerts_line = f"\n💬 Тикеты: <b>{open_tickets}</b>  ·  🚪 Зал: <b>{waiting_cnt}</b>"
+
+        dev_name = html.escape(cfg.developer_name)
+        dev_url = html.escape(cfg.developer_url, quote=True)
         dash_text = (
-            f"👑 *{cfg.project_name} Admin Panel*\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            f"🟢 Онлайн: *{online}*  |  👥 Всего: *{total}*\n\n"
-            f"📡 *Серверы и ноды ({len(cfg.vpn_containers)}):*\n"
+            f"🛡 <b>{html.escape(cfg.project_name)} · Admin Panel</b> <code>v{html.escape(cfg.version)}</code>\n"
+            "────────────────────\n"
+            f"🟢 Онлайн: <b>{online}</b>  |  👥 Всего: <b>{total}</b>"
+            f"{alerts_line}\n\n"
+            f"📡 <b>Серверы и ноды ({len(cfg.vpn_containers)}):</b>\n"
             f"{nodes_block}\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            f"🕐 {now_str}"
+            "────────────────────\n"
+            f"👨‍💻 Разработчик: <a href='{dev_url}'>{dev_name}</a>\n"
+            f"🕐 <code>{now_str}</code>"
         )
 
         import time as _t
 
-        wh_url = os.getenv("WEBHOOK_URL", "https://experienced-volume-herbs-remedy.trycloudflare.com").strip().rstrip("/")
+        wh_url = os.getenv("WEBHOOK_URL", "https://irc-loop-automatically-philips.trycloudflare.com").strip().rstrip("/")
         app_url = f"{wh_url}?t={int(_t.time())}"
 
         inline_markup = InlineKeyboardMarkup()
@@ -288,6 +312,9 @@ def register(bot: telebot.TeleBot):
         inline_markup.row(
             InlineKeyboardButton("🔄 Обновить", callback_data="admin_dash_refresh"),
             InlineKeyboardButton("💾 Скачать бэкап", callback_data="admin_backup_db"),
+        )
+        inline_markup.row(
+            InlineKeyboardButton("⚡ Cloudflare VLESS", callback_data="admin_cf_vless"),
         )
 
         reply_markup = ReplyKeyboardMarkup(resize_keyboard=True)
@@ -300,11 +327,9 @@ def register(bot: telebot.TeleBot):
         return dash_text, inline_markup, reply_markup, app_url
 
     def _send_backup_files(chat_id):
-        bot.send_message(chat_id, "📦 Собираю бэкап базы данных...")
-        for path, cap in [(cfg.db_file, "🗄 БД (SQLite)"), (cfg.metrics_file, "📈 Метрики")]:
-            if os.path.exists(path):
-                with open(path, "rb") as f:
-                    bot.send_document(chat_id, f, caption=cap)
+        bot.send_message(chat_id, "📦 Собираю зашифрованный бэкап базы данных...")
+        from tasks import send_backup_archive
+        send_backup_archive(bot, chat_id, "📦 <b>Ручной бэкап</b>")
         log_audit("BACKUP", admin_id=chat_id)
 
     @bot.message_handler(commands=["start"], func=lambda m: m.from_user.id in getattr(cfg, "admin_ids", [cfg.admin_id]))
@@ -316,14 +341,27 @@ def register(bot: telebot.TeleBot):
                 chat_id=message.chat.id,
                 menu_button=MenuButtonWebApp(type="web_app", text="Web-Панель", web_app=WebAppInfo(url=app_url))
             )
-        bot.send_message(message.chat.id, dash_text, reply_markup=inline_markup, parse_mode="Markdown")
+        bot.send_message(
+            message.chat.id,
+            dash_text,
+            reply_markup=inline_markup,
+            parse_mode="HTML",
+            disable_web_page_preview=True,
+        )
 
     @bot.callback_query_handler(func=lambda c: c.data == "admin_dash_refresh")
     @admin_only_callback
     def cb_admin_dash_refresh(call):
         dash_text, inline_markup, _, _ = _build_admin_dashboard()
         with contextlib.suppress(Exception):
-            bot.edit_message_text(dash_text, call.message.chat.id, call.message.message_id, reply_markup=inline_markup, parse_mode="Markdown")
+            bot.edit_message_text(
+                dash_text,
+                call.message.chat.id,
+                call.message.message_id,
+                reply_markup=inline_markup,
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+            )
         bot.answer_callback_query(call.id, "Сводка обновлена 🔄")
 
     @bot.callback_query_handler(func=lambda c: c.data == "admin_backup_db")
@@ -332,6 +370,45 @@ def register(bot: telebot.TeleBot):
         bot.answer_callback_query(call.id)
         _send_backup_files(call.message.chat.id)
 
+    def _send_cf_vless(chat_id):
+        url_file = "/home/vpnuser/vpn_url.txt"
+        if not os.path.exists(url_file):
+            bot.send_message(chat_id, "⚠️ Файл туннеля не найден. Возможно, служба cloudflared-vpn выключена.")
+            return
+        with open(url_file, "r", encoding="utf-8") as f:
+            url = f.read().strip()
+        domain = url.replace("https://", "").split("/")[0]
+        uuid = cfg.cf_vless_uuid
+        vless_link = f"vless://{uuid}@{domain}:443?type=ws&security=tls&path=%2Fvpn-cf&host={domain}&sni={domain}#SE-Cloudflare-WS"
+
+        qr_file = os.path.join(cfg.data_dir, "cf_vpn_qr.png")
+        subprocess.run(["qrencode", "-o", qr_file, "-s", "8", vless_link], check=False)
+
+        caption = (
+            "🔄 <b>Cloudflare Quick Tunnel (SE)</b>\n\n"
+            f"Домен: <code>{html.escape(domain)}</code>\n\n"
+            "<b>Ссылка для HAPP / Amnezia:</b>\n"
+            f"<code>{html.escape(vless_link)}</code>\n\n"
+            "<i>Нажмите на ссылку выше, чтобы скопировать её.</i>"
+        )
+        if os.path.exists(qr_file):
+            with open(qr_file, "rb") as photo:
+                bot.send_photo(chat_id, photo, caption=caption, parse_mode="HTML")
+        else:
+            bot.send_message(chat_id, caption, parse_mode="HTML")
+
+    @bot.callback_query_handler(func=lambda c: c.data == "admin_cf_vless")
+    @admin_only_callback
+    def cb_admin_cf_vless(call):
+        _send_cf_vless(call.message.chat.id)
+        with contextlib.suppress(Exception):
+            bot.answer_callback_query(call.id)
+
+    @bot.message_handler(commands=["cf", "vless"])
+    @admin_only
+    def cmd_admin_cf_vless(message):
+        _send_cf_vless(message.chat.id)
+
     @bot.message_handler(func=lambda m: m.text in ("💾 Бэкап БД", "💾 Бэкап сейчас", "/backup") and m.from_user.id in getattr(cfg, "admin_ids", [cfg.admin_id]))
     def msg_backup_db(message):
         _send_backup_files(message.chat.id)
@@ -339,7 +416,13 @@ def register(bot: telebot.TeleBot):
     @bot.message_handler(func=lambda m: m.text in ("🔄 Сводка", "📡 Серверы", "🛠 Сервис") and m.from_user.id in getattr(cfg, "admin_ids", [cfg.admin_id]))
     def msg_servers_redirect(message):
         dash_text, inline_markup, reply_markup, app_url = _build_admin_dashboard()
-        bot.send_message(message.chat.id, dash_text, reply_markup=inline_markup, parse_mode="Markdown")
+        bot.send_message(
+            message.chat.id,
+            dash_text,
+            reply_markup=inline_markup,
+            parse_mode="HTML",
+            disable_web_page_preview=True,
+        )
 
     @bot.message_handler(commands=["link"])
     @admin_only
@@ -363,7 +446,12 @@ def register(bot: telebot.TeleBot):
             bot.reply_to(message, f"⛔ Основной абонент с IP <code>{target_ip}</code> не найден в БД.", parse_mode="HTML")
             return
         if not target_user["tg_user_id"]:
-            bot.reply_to(message, f"⛔ У абонента <code>{target_ip}</code> ({target_user['alias']}) не привязан TG ID. Сначала привяжите его через <code>/bind</code>.", parse_mode="HTML")
+            bot.reply_to(
+                message,
+                f"⛔ У абонента <code>{target_ip}</code> ({html.escape(str(target_user['alias'] or '—'))}) "
+                "не привязан TG ID. Сначала привяжите его через <code>/bind</code>.",
+                parse_mode="HTML",
+            )
             return
             
         tg_id = target_user["tg_user_id"]
@@ -378,10 +466,10 @@ def register(bot: telebot.TeleBot):
         log_audit("LINK_CONFIGS", target_ip=source_ip, details=f"linked_to={target_ip},tg_id={tg_id}", admin_id=message.from_user.id)
         bot.reply_to(
             message,
-            f"✅ <b>Конфиги успешно объединены!</b>\n\n"
-            f"📱 Конфиг: <b>{src_name}</b> (<code>{source_ip}</code>)\n"
-            f"👤 Привязан к аккаунту: <b>{tgt_name}</b> (<code>{target_ip}</code> | TG ID: <code>{tg_id}</code>)\n"
-            f"📅 Подписка синхронизирована: <code>{target_user['paid_until'] or 'Безлимит'}</code>",
+            "✅ <b>Конфиги успешно объединены!</b>\n\n"
+            f"📱 Конфиг: <b>{html.escape(str(src_name))}</b> (<code>{source_ip}</code>)\n"
+            f"👤 Привязан к аккаунту: <b>{html.escape(str(tgt_name))}</b> (<code>{target_ip}</code> | TG ID: <code>{tg_id}</code>)\n"
+            f"📅 Подписка синхронизирована: <code>{html.escape(str(target_user['paid_until'] or 'Безлимит'))}</code>",
             parse_mode="HTML"
         )
 
@@ -458,9 +546,9 @@ def register(bot: telebot.TeleBot):
         msg = f"🔍 Найдено: {len(results)}\n\n"
         for u in results[:15]:
             flag = "🇸🇪" if "SE" in u["server_alias"] else "🇷🇺"
-            msg += f"{u['online_emoji']} {flag} {u['db_alias']} ({u['ip']})\n"
-        msg += "\n_Подробное управление доступно в Web-панели._"
-        bot.reply_to(message, msg, parse_mode="Markdown")
+            msg += f"{u['online_emoji']} {flag} {html.escape(str(u['db_alias']))} (<code>{html.escape(str(u['ip']))}</code>)\n"
+        msg += "\n<i>Подробное управление доступно в Web-панели.</i>"
+        bot.reply_to(message, msg, parse_mode="HTML")
 
     # ── /widget ───────────────────────────────────────────────────────────────
     @bot.message_handler(commands=["widget"])
@@ -499,9 +587,9 @@ def register(bot: telebot.TeleBot):
         msg = f"🔍 Найдено: {len(results)}\n\n"
         for u in results[:15]:
             flag = "🇸🇪" if "SE" in u["server_alias"] else "🇷🇺"
-            msg += f"{u['online_emoji']} {flag} {u['db_alias']} ({u['ip']})\n"
-        msg += "\n_Подробное управление доступно в Web-панели._"
-        bot.reply_to(message, msg, parse_mode="Markdown")
+            msg += f"{u['online_emoji']} {flag} {html.escape(str(u['db_alias']))} (<code>{html.escape(str(u['ip']))}</code>)\n"
+        msg += "\n<i>Подробное управление доступно в Web-панели.</i>"
+        bot.reply_to(message, msg, parse_mode="HTML")
 
     # ── Inline-обработчики подменю ────────────────────────────────────────────
     @bot.callback_query_handler(func=lambda c: c.data.startswith("menu_"))
@@ -747,12 +835,12 @@ def register(bot: telebot.TeleBot):
         bot.answer_callback_query(call.id)
         bot.send_message(
             call.message.chat.id,
-            f"📊 *Статистика*: {user_stat['db_alias']}\n"
-            f"🌍 IP: `{ip}`\n"
-            f"⏬ Скачано: {user_stat['downloaded']}\n"
-            f"⏫ Отправлено: {user_stat['uploaded']}\n"
-            f"👁 Последний вход: {user_stat['last_seen']}",
-            parse_mode="Markdown",
+            f"📊 <b>Статистика</b>: {html.escape(str(user_stat['db_alias']))}\n"
+            f"🌍 IP: <code>{html.escape(str(ip))}</code>\n"
+            f"⏬ Скачано: {html.escape(str(user_stat['downloaded']))}\n"
+            f"⏫ Отправлено: {html.escape(str(user_stat['uploaded']))}\n"
+            f"👁 Последний вход: {html.escape(str(user_stat['last_seen']))}",
+            parse_mode="HTML",
         )
 
     # ── #4: Экран подтверждения рестарта ─────────────────────────────────────
@@ -797,6 +885,11 @@ def register(bot: telebot.TeleBot):
             ru = next((c for c in cfg.vpn_containers if "RU" in c["alias"]), None)
             if ru:
                 try:
+                    ssh_target = (
+                        f"{ru['user']}@{ru['host']}"
+                        if ru.get("user") and "@" not in str(ru["host"])
+                        else ru["host"]
+                    )
                     subprocess.run(
                         [
                             "ssh",
@@ -806,7 +899,7 @@ def register(bot: telebot.TeleBot):
                             "StrictHostKeyChecking=yes",
                             "-o",
                             f"UserKnownHostsFile={os.path.expanduser('~/.ssh/known_hosts')}",
-                            ru["host"],
+                            ssh_target,
                             "sudo",
                             "docker",
                             "restart",

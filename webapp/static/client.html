@@ -1,0 +1,707 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>Личный кабинет VPN</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <link rel="stylesheet" href="/static/theme.css?v=20">
+    <style>
+        .hero-card {
+            background: linear-gradient(155deg, rgba(10, 132, 255, 0.14), rgba(25, 29, 38, 0.88) 60%);
+            border: 1px solid rgba(10, 132, 255, 0.25);
+        }
+        .hero-card.expired {
+            background: linear-gradient(155deg, rgba(255, 69, 58, 0.16), rgba(25, 29, 38, 0.88) 60%);
+            border-color: rgba(255, 69, 58, 0.30);
+        }
+        .hero-card.expiring {
+            background: linear-gradient(155deg, rgba(255, 159, 10, 0.15), rgba(25, 29, 38, 0.88) 60%);
+            border-color: rgba(255, 159, 10, 0.30);
+        }
+        .hero-card.lifetime {
+            background: linear-gradient(155deg, rgba(48, 209, 88, 0.14), rgba(25, 29, 38, 0.88) 60%);
+            border-color: rgba(48, 209, 88, 0.26);
+        }
+        .sub-progress-track {
+            height: 6px;
+            background: rgba(255, 255, 255, 0.08);
+            border-radius: 999px;
+            overflow: hidden;
+            margin: 12px 0 6px;
+        }
+        .sub-progress-fill {
+            height: 100%;
+            border-radius: 999px;
+            background: var(--success);
+            transition: width 0.6s cubic-bezier(0.16, 1, 0.3, 1);
+        }
+        .device-card {
+            background: var(--surface);
+            border: 1px solid var(--border-hairline);
+            border-radius: var(--radius-md);
+            padding: 14px;
+            margin-bottom: 10px;
+        }
+        .device-top {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+        }
+        .device-meta {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-top: 10px;
+            padding-top: 10px;
+            border-top: 1px solid var(--border-hairline);
+            font-size: 12px;
+            color: var(--text-muted);
+        }
+        .icon-btn {
+            background: var(--surface-subtle);
+            border: 1px solid var(--border-hairline);
+            color: var(--text-main);
+            border-radius: 10px;
+            padding: 6px 10px;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+        }
+        .icon-btn:active {
+            background: rgba(255, 255, 255, 0.12);
+        }
+        .pay-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 10px 0;
+            border-bottom: 1px solid var(--border-hairline);
+            gap: 10px;
+        }
+        .pay-row:last-child {
+            border-bottom: none;
+        }
+        .upload-zone {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            text-align: center;
+            padding: 22px 14px;
+            border: 1.5px dashed var(--border-strong);
+            border-radius: var(--radius-md);
+            background: var(--surface-subtle);
+            cursor: pointer;
+            transition: border-color 0.2s ease, background-color 0.2s ease;
+        }
+        .upload-zone:active {
+            border-color: var(--accent);
+            background: var(--accent-soft);
+        }
+        .receipt-preview {
+            max-width: 100%;
+            max-height: 200px;
+            border-radius: 10px;
+            margin-top: 10px;
+            border: 1px solid var(--border-hairline);
+            object-fit: contain;
+        }
+        .guide-step {
+            display: flex;
+            gap: 12px;
+            align-items: flex-start;
+            padding: 9px 0;
+            border-bottom: 1px solid var(--border-hairline);
+            font-size: 13px;
+            line-height: 1.45;
+        }
+        .guide-step:last-child {
+            border-bottom: none;
+        }
+        .guide-num {
+            width: 24px;
+            height: 24px;
+            border-radius: 50%;
+            background: var(--accent-soft);
+            color: var(--accent);
+            font-size: 12px;
+            font-weight: 700;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+        }
+        .app-link-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 8px 12px;
+            border-radius: 10px;
+            background: var(--surface-subtle);
+            border: 1px solid var(--border-hairline);
+            color: var(--text-main);
+            text-decoration: none;
+            font-size: 13px;
+            font-weight: 600;
+        }
+        .app-link-btn:active {
+            background: var(--accent-soft);
+            border-color: rgba(10, 132, 255, 0.35);
+        }
+    </style>
+</head>
+<body>
+    <div id="toast-container" class="toast-container"></div>
+    <div id="modal-overlay" class="modal-overlay" onclick="closeRenameModal()"></div>
+
+    <!-- Page: Home -->
+    <div id="page-home" class="page active">
+        <div class="page-header">
+            <div>
+                <h2 id="brand-title" class="page-title">Личный кабинет</h2>
+                <div id="user-subtitle" class="page-subtitle">Загрузка профиля...</div>
+            </div>
+            <button class="icon-btn" onclick="loadProfile(true)" title="Обновить">🔄</button>
+        </div>
+
+        <div id="subscription-container">
+            <div class="card skeleton" style="height: 138px;"></div>
+        </div>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; margin: 18px 2px 10px;">
+            <span style="font-size:13px; font-weight:600; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.5px;">Мои устройства</span>
+            <span id="devices-count-badge" class="pill-badge">0</span>
+        </div>
+
+        <div id="devices-container">
+            <div class="card skeleton" style="height: 94px;"></div>
+            <div class="card skeleton" style="height: 94px;"></div>
+        </div>
+    </div>
+
+    <!-- Page: Payment -->
+    <div id="page-pay" class="page">
+        <div class="page-header">
+            <div>
+                <h2 class="page-title">Оплата</h2>
+                <div class="page-subtitle">Продление подписки и загрузка чека</div>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="card-header">
+                <span>💳 Реквизиты для перевода</span>
+            </div>
+            <div class="pay-row">
+                <span style="color:var(--text-muted); font-size:13px;">Банк</span>
+                <span id="pay-bank" style="font-weight:600; font-size:14px;">—</span>
+            </div>
+            <div class="pay-row">
+                <span style="color:var(--text-muted); font-size:13px;">Номер / СБП</span>
+                <div style="display:flex; align-items:center; gap:8px;">
+                    <span id="pay-details" class="mono" style="font-weight:600; font-size:14px;">—</span>
+                    <button class="icon-btn" onclick="copyPaymentDetails()">📋</button>
+                </div>
+            </div>
+            <div class="pay-row">
+                <span style="color:var(--text-muted); font-size:13px;">Стоимость</span>
+                <span id="pay-amount" class="mono" style="font-weight:700; font-size:15px; color:var(--success);">—</span>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="card-header">
+                <span>🧾 Отправить чек</span>
+            </div>
+            <p style="font-size:13px; color:var(--text-muted); margin-top:0; margin-bottom:14px; line-height:1.45;">
+                После перевода прикрепите скриншот или фото чека — администратор получит его мгновенно и продлит все ваши устройства. Чек также можно отправить обычным фото прямо в чат бота.
+            </p>
+
+            <input type="file" id="receipt-file" accept="image/*,.pdf" style="display:none;" onchange="onReceiptSelected(this)">
+            <label for="receipt-file" class="upload-zone" id="receipt-dropzone">
+                <div style="font-size:28px; margin-bottom:6px;">📎</div>
+                <div id="receipt-zone-title" style="font-size:14px; font-weight:600;">Выбрать фото или скриншот чека</div>
+                <div id="receipt-zone-sub" style="font-size:12px; color:var(--text-muted); margin-top:4px;">JPG, PNG, WEBP или PDF до 10 МБ</div>
+                <img id="receipt-preview" class="receipt-preview" style="display:none;" alt="Предпросмотр чека">
+            </label>
+
+            <button id="btn-send-receipt" class="btn btn-primary" style="margin-top:14px;" onclick="submitReceipt()" disabled>
+                Отправить чек на проверку
+            </button>
+        </div>
+    </div>
+
+    <!-- Page: Help & Support -->
+    <div id="page-help" class="page">
+        <div class="page-header">
+            <div>
+                <h2 class="page-title">Помощь</h2>
+                <div class="page-subtitle">Инструкция и связь с поддержкой</div>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="card-header">
+                <span>🛠 Подключение</span>
+            </div>
+            <div class="tabs-wrapper">
+                <div class="tab-btn active" id="plat-ios" onclick="switchPlatform('ios')">🍏 iOS</div>
+                <div class="tab-btn" id="plat-android" onclick="switchPlatform('android')">🤖 Android</div>
+                <div class="tab-btn" id="plat-pc" onclick="switchPlatform('pc')">💻 ПК</div>
+            </div>
+            <div id="platform-links" style="display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px;"></div>
+            <div>
+                <div class="guide-step"><div class="guide-num">1</div><div>Установите приложение по кнопке выше.</div></div>
+                <div class="guide-step"><div class="guide-num">2</div><div>Откройте приложение → нажмите <b>«➕»</b> → <b>«Импорт из файла или QR»</b>.</div></div>
+                <div class="guide-step"><div class="guide-num">3</div><div>Выберите конфиг, который выдал администратор.</div></div>
+                <div class="guide-step"><div class="guide-num">4</div><div>Нажмите <b>«Подключить»</b> — всё готово к работе.</div></div>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="card-header">
+                <span>💬 Поддержка</span>
+                <button id="btn-close-ticket" class="btn btn-success btn-sm" style="display:none;" onclick="closeClientTicket()">✅ Решено</button>
+            </div>
+            <div id="client-tickets-stream" class="chat-stream" style="max-height:260px; overflow-y:auto; margin-bottom:12px;">
+                <div class="loading">Загрузка сообщений...</div>
+            </div>
+            <div style="display:flex; gap:8px; align-items:flex-end;">
+                <textarea id="client-ticket-input" class="form-control" rows="2" placeholder="Напишите вопрос администратору..." style="resize:none;"></textarea>
+                <button id="btn-send-ticket" class="btn btn-primary btn-sm" style="height:44px; padding:0 16px;" onclick="sendClientTicket()">➤</button>
+            </div>
+        </div>
+
+        <div style="text-align:center; font-size:12px; color:var(--text-muted); padding:10px 4px 4px;">
+            KJZNNETx VPN · <code>v1.0.0</code> · Разработчик:
+            <a href="https://github.com/StigMary/Bot-Amnezia-WG" target="_blank" rel="noopener noreferrer" style="color:var(--accent); text-decoration:none; font-weight:600;">StigMary</a>
+        </div>
+    </div>
+
+    <!-- Rename Modal -->
+    <div id="rename-modal" class="modal">
+        <button class="modal-close" onclick="closeRenameModal()">×</button>
+        <h3 style="margin-bottom:6px;">Переименовать устройство</h3>
+        <div id="rename-device-sub" style="font-size:12px; color:var(--text-muted); margin-bottom:14px;">Устройство</div>
+        <input type="text" id="rename-device-input" class="form-control" maxlength="30" placeholder="Например: Мой iPhone"
+            onkeydown="if(event.key==='Enter'){event.preventDefault(); saveDeviceRename();}">
+        <div style="display:flex; gap:8px; margin-top:14px;">
+            <button class="btn btn-secondary" onclick="closeRenameModal()">Отмена</button>
+            <button class="btn btn-primary" id="btn-save-rename" onclick="saveDeviceRename()">Сохранить</button>
+        </div>
+    </div>
+
+    <!-- Bottom Tab Bar (3 tabs) -->
+    <div class="tab-bar">
+        <button class="tab-btn active" onclick="switchClientPage('home', this)">
+            <svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6.5h-5V21H4a1 1 0 0 1-1-1v-9.5z"/></svg>
+            <span>Кабинет</span>
+        </button>
+        <button class="tab-btn" onclick="switchClientPage('pay', this)">
+            <svg viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/></svg>
+            <span>Оплата</span>
+        </button>
+        <button class="tab-btn" onclick="switchClientPage('help', this)">
+            <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+            <span>Помощь</span>
+        </button>
+    </div>
+
+    <script>
+        const tg = (window.Telegram && window.Telegram.WebApp) ? window.Telegram.WebApp : {
+            initData: '',
+            ready: () => {},
+            expand: () => {},
+            HapticFeedback: null,
+            showAlert: (m) => showToast(m, 'info'),
+            showConfirm: (m, cb) => cb(confirm(m)),
+        };
+        try { tg.ready(); tg.expand(); } catch(e) {}
+
+        function escapeHtml(str) {
+            if (!str) return '';
+            return String(str)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        function haptic(kind = 'light') {
+            try {
+                if (!tg.HapticFeedback) return;
+                if (kind === 'success' || kind === 'error') {
+                    tg.HapticFeedback.notificationOccurred(kind);
+                } else {
+                    tg.HapticFeedback.impactOccurred(kind);
+                }
+            } catch(e) {}
+        }
+
+        function showToast(msg, type = 'info') {
+            const box = document.getElementById('toast-container');
+            const el = document.createElement('div');
+            el.className = `toast ${type}`;
+            const icon = type === 'success' ? '✅' : (type === 'error' ? '⚠️' : 'ℹ️');
+            el.innerHTML = `<span>${icon}</span><span>${escapeHtml(msg)}</span>`;
+            box.appendChild(el);
+            setTimeout(() => {
+                el.style.opacity = '0';
+                el.style.transform = 'translateY(-6px)';
+                el.style.transition = 'all 0.2s ease';
+                setTimeout(() => el.remove(), 220);
+            }, 3000);
+        }
+
+        async function clientApi(endpoint, method = 'GET', body = null, isFormData = false) {
+            const headers = {};
+            if (tg.initData) headers['X-Telegram-Init-Data'] = tg.initData;
+            if (body && !isFormData) headers['Content-Type'] = 'application/json';
+
+            const res = await fetch('/api' + endpoint, {
+                method,
+                headers,
+                body: body ? (isFormData ? body : JSON.stringify(body)) : null,
+            });
+            if (!res.ok) {
+                let detail = `HTTP ${res.status}`;
+                try {
+                    const j = await res.json();
+                    detail = j.detail || detail;
+                } catch(_) {}
+                throw new Error(detail);
+            }
+            return await res.json();
+        }
+
+        let profileData = null;
+        let renameIp = null;
+        let selectedReceiptFile = null;
+
+        function switchClientPage(pageId, btn) {
+            document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+            document.getElementById(`page-${pageId}`).classList.add('active');
+            document.querySelectorAll('.tab-bar .tab-btn').forEach(b => b.classList.remove('active'));
+            if (btn) btn.classList.add('active');
+            haptic('light');
+            if (pageId === 'help') loadClientTickets();
+        }
+
+        async function loadProfile(manual = false) {
+            try {
+                const data = await clientApi('/client/profile');
+                profileData = data;
+                renderProfile(data);
+                if (manual) showToast('Данные обновлены', 'success');
+            } catch (e) {
+                document.getElementById('subscription-container').innerHTML = `
+                    <div class="card">
+                        <div style="font-weight:600; margin-bottom:6px; color:var(--danger);">Ошибка загрузки кабинета</div>
+                        <div style="font-size:13px; color:var(--text-muted);">${escapeHtml(e.message)}</div>
+                    </div>`;
+                document.getElementById('devices-container').innerHTML = '';
+            }
+        }
+
+        function renderProfile(data) {
+            document.getElementById('brand-title').textContent = data.project_name || 'Личный кабинет';
+            document.getElementById('user-subtitle').textContent = `${data.user.name} (${data.user.username})`;
+
+            const pay = data.payment || {};
+            document.getElementById('pay-bank').textContent = pay.bank || '—';
+            document.getElementById('pay-details').textContent = pay.details || '—';
+            document.getElementById('pay-amount').textContent = pay.amount || '—';
+
+            const sub = data.subscription || {};
+            const st = sub.status;
+            let heroClass = 'hero-card';
+            let pillClass = 'accent';
+            let desc = '';
+
+            if (st === 'unbound') {
+                heroClass += ' expiring';
+                pillClass = 'warning';
+                desc = `Ваш аккаунт ещё не привязан к конфигурации. Передайте администратору ваш Telegram ID: <code class="mono">${data.user.id}</code>`;
+            } else if (st === 'lifetime') {
+                heroClass += ' lifetime';
+                pillClass = 'success';
+                desc = 'Подписка действует без ограничений по сроку.';
+            } else if (st === 'active') {
+                pillClass = 'success';
+                desc = `Оплачено до <b>${escapeHtml(sub.paid_until)}</b> · осталось <b>${sub.days_left} дн.</b>`;
+            } else if (st === 'expiring') {
+                heroClass += ' expiring';
+                pillClass = 'warning';
+                desc = `Истекает <b>${escapeHtml(sub.paid_until)}</b> (осталось ${Math.max(0, sub.days_left)} дн.). Рекомендуем продлить заранее.`;
+            } else if (st === 'punished') {
+                heroClass += ' expired';
+                pillClass = 'danger';
+                desc = 'Скорость ограничена из-за просрочки оплаты. Отправьте чек во вкладке «Оплата».';
+            } else if (st === 'expired') {
+                heroClass += ' expired';
+                pillClass = 'danger';
+                desc = `Срок подписки истёк <b>${escapeHtml(sub.paid_until)}</b>. Продлите подписку во вкладке «Оплата».`;
+            } else {
+                pillClass = 'warning';
+                desc = 'Срок подписки не задан. Обратитесь в поддержку.';
+            }
+
+            const progressHtml = (st === 'active' || st === 'expiring' || st === 'expired' || st === 'punished') ? `
+                <div class="sub-progress-track">
+                    <div class="sub-progress-fill" style="width:${sub.progress_pct || 0}%; background:${st === 'active' ? 'var(--success)' : (st === 'expiring' ? 'var(--warning)' : 'var(--danger)')};"></div>
+                </div>` : '';
+
+            const actionBtn = st === 'unbound'
+                ? `<button class="btn btn-secondary" style="margin-top:12px;" onclick="copyText('${data.user.id}', 'Telegram ID скопирован')">📋 Скопировать ID: ${data.user.id}</button>`
+                : (st === 'lifetime' ? '' : `<button class="btn btn-primary" style="margin-top:12px;" onclick="switchClientPage('pay', document.querySelectorAll('.tab-bar .tab-btn')[1])">💳 Продлить подписку</button>`);
+
+            document.getElementById('subscription-container').innerHTML = `
+                <div class="card ${heroClass}">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px;">
+                        <span style="font-size:13px; font-weight:600; color:var(--text-muted);">ПОДПИСКА</span>
+                        <span class="pill-badge ${pillClass}">${escapeHtml(sub.label || '—')}</span>
+                    </div>
+                    <div style="font-size:14px; line-height:1.45;">${desc}</div>
+                    ${progressHtml}
+                    ${actionBtn}
+                </div>
+            `;
+
+            const devices = data.devices || [];
+            document.getElementById('devices-count-badge').textContent = devices.length;
+            if (!devices.length) {
+                document.getElementById('devices-container').innerHTML = `
+                    <div class="card empty-state" style="padding:28px 16px;">
+                        <div class="empty-state-icon">📱</div>
+                        <div style="font-size:14px; font-weight:600; color:var(--text-main);">Устройства не привязаны</div>
+                        <div style="font-size:12px; margin-top:4px;">Как только администратор подключит ваш профиль, устройства появятся здесь.</div>
+                    </div>`;
+                return;
+            }
+
+            document.getElementById('devices-container').innerHTML = devices.map(d => {
+                let dotClass = 'idle';
+                let stLabel = 'Не подключалось';
+                if (d.conn_state === 'online') { dotClass = ''; stLabel = 'Онлайн'; }
+                else if (d.conn_state === 'recent') { dotClass = 'warn'; stLabel = 'Был недавно'; }
+                else if (d.conn_state === 'offline') { dotClass = 'off'; stLabel = `Вход: ${d.last_seen}`; }
+
+                const safeId = escapeHtml(d.id).replace(/'/g, "\\'");
+                const safeName = escapeHtml(d.name).replace(/'/g, "\\'");
+
+                return `
+                    <div class="device-card">
+                        <div class="device-top">
+                            <div style="display:flex; align-items:center; gap:10px; min-width:0;">
+                                <span class="pulse-dot ${dotClass}"></span>
+                                <div style="min-width:0;">
+                                    <div style="font-size:15px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(d.name)}</div>
+                                    <div style="font-size:12px; color:var(--text-muted); margin-top:2px;">${escapeHtml(d.location)} · #${escapeHtml(d.num)}</div>
+                                </div>
+                            </div>
+                            <button class="icon-btn" onclick="openRenameModal('${safeId}', '${safeName}')">✏️ Имя</button>
+                        </div>
+                        <div class="device-meta">
+                            <span>${stLabel}</span>
+                            <span>•</span>
+                            <span class="mono">↓ ${escapeHtml(d.downloaded)}</span>
+                            <span>•</span>
+                            <span style="color:${d.punished ? 'var(--danger)' : 'var(--text-muted)'};">⚡ ${escapeHtml(d.speed_label)}</span>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        function openRenameModal(ip, currentName) {
+            renameIp = ip;
+            document.getElementById('rename-device-sub').textContent = `Текущее имя: ${currentName}`;
+            const inp = document.getElementById('rename-device-input');
+            inp.value = currentName;
+            document.getElementById('modal-overlay').classList.add('active');
+            document.getElementById('rename-modal').classList.add('active');
+            setTimeout(() => { inp.focus(); inp.select(); }, 180);
+        }
+
+        function closeRenameModal() {
+            renameIp = null;
+            document.getElementById('rename-modal').classList.remove('active');
+            document.getElementById('modal-overlay').classList.remove('active');
+        }
+
+        async function saveDeviceRename() {
+            if (!renameIp) return;
+            const alias = document.getElementById('rename-device-input').value.trim();
+            if (!alias) { showToast('Введите название устройства', 'error'); return; }
+            const btn = document.getElementById('btn-save-rename');
+            btn.disabled = true;
+            try {
+                await clientApi('/client/device/rename', 'POST', { ip: renameIp, alias });
+                haptic('success');
+                showToast('Устройство переименовано', 'success');
+                closeRenameModal();
+                loadProfile();
+            } catch (e) {
+                haptic('error');
+                showToast(e.message, 'error');
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
+        function copyText(txt, msg) {
+            if (!txt) return;
+            navigator.clipboard.writeText(txt).then(() => {
+                haptic('success');
+                showToast(msg, 'success');
+            }).catch(() => showToast('Не удалось скопировать', 'error'));
+        }
+
+        function copyPaymentDetails() {
+            const val = document.getElementById('pay-details').textContent;
+            if (val && val !== '—') copyText(val, 'Реквизиты скопированы');
+        }
+
+        function onReceiptSelected(input) {
+            const file = input.files && input.files[0];
+            if (!file) return;
+            selectedReceiptFile = file;
+            document.getElementById('receipt-zone-title').textContent = file.name;
+            document.getElementById('receipt-zone-sub').textContent = `${(file.size / 1024).toFixed(0)} КБ`;
+            document.getElementById('btn-send-receipt').disabled = false;
+
+            const prev = document.getElementById('receipt-preview');
+            if (file.type && file.type.startsWith('image/')) {
+                const reader = new FileReader();
+                reader.onload = (e) => {
+                    prev.src = e.target.result;
+                    prev.style.display = 'block';
+                };
+                reader.readAsDataURL(file);
+            } else {
+                prev.style.display = 'none';
+            }
+        }
+
+        async function submitReceipt() {
+            if (!selectedReceiptFile) return;
+            const btn = document.getElementById('btn-send-receipt');
+            btn.disabled = true;
+            btn.textContent = 'Отправка...';
+            try {
+                const fd = new FormData();
+                fd.append('file', selectedReceiptFile);
+                const res = await clientApi('/client/receipt', 'POST', fd, true);
+                haptic('success');
+                showToast(res.msg || 'Чек отправлен администратору!', 'success');
+                selectedReceiptFile = null;
+                document.getElementById('receipt-file').value = '';
+                document.getElementById('receipt-zone-title').textContent = 'Выбрать фото или скриншот чека';
+                document.getElementById('receipt-zone-sub').textContent = 'JPG, PNG, WEBP или PDF до 10 МБ';
+                document.getElementById('receipt-preview').style.display = 'none';
+            } catch (e) {
+                haptic('error');
+                showToast(e.message, 'error');
+                btn.disabled = false;
+            } finally {
+                btn.textContent = 'Отправить чек на проверку';
+            }
+        }
+
+        const PLATFORM_LINKS = {
+            ios: [
+                { label: '🍏 AmneziaVPN (App Store)', url: 'https://apps.apple.com/us/app/amneziavpn/id1600529900' },
+                { label: '🇷🇺 Default VPN (для РФ)', url: 'https://apps.apple.com/ru/app/defaultvpn/id6744725017' },
+            ],
+            android: [
+                { label: '🤖 Google Play', url: 'https://play.google.com/store/apps/details?id=org.amnezia.vpn' },
+                { label: '📦 GitHub (APK)', url: 'https://github.com/amnezia-vpn/amnezia-client' },
+            ],
+            pc: [
+                { label: '💻 Amnezia (Windows / macOS)', url: 'https://amnezia.org/' },
+                { label: '📦 GitHub', url: 'https://github.com/amnezia-vpn/amnezia-client' },
+            ],
+        };
+
+        function switchPlatform(p) {
+            ['ios', 'android', 'pc'].forEach(k => {
+                document.getElementById(`plat-${k}`).classList.toggle('active', k === p);
+            });
+            const links = PLATFORM_LINKS[p] || [];
+            document.getElementById('platform-links').innerHTML = links.map(l =>
+                `<a class="app-link-btn" href="${l.url}" target="_blank" rel="noopener">${l.label}</a>`
+            ).join('');
+        }
+
+        async function loadClientTickets() {
+            const stream = document.getElementById('client-tickets-stream');
+            const closeBtn = document.getElementById('btn-close-ticket');
+            try {
+                const res = await clientApi('/client/tickets');
+                const tickets = res.tickets || [];
+                const activeTicket = tickets.find(t => t.status === 'open') || tickets[0];
+                closeBtn.style.display = (activeTicket && activeTicket.status === 'open') ? 'inline-flex' : 'none';
+
+                if (!activeTicket || !activeTicket.messages || !activeTicket.messages.length) {
+                    stream.innerHTML = `<div style="text-align:center; font-size:13px; color:var(--text-muted); padding:18px 8px;">Открытых обращений нет. Если есть вопрос — напишите ниже.</div>`;
+                    return;
+                }
+                stream.innerHTML = activeTicket.messages.map(m => {
+                    const isUser = m.sender === 'user';
+                    const cls = isUser ? 'chat-admin' : 'chat-user';
+                    const who = isUser ? 'Вы' : 'Поддержка';
+                    return `
+                        <div class="chat-bubble ${cls}">
+                            <div style="font-size:11px; opacity:0.75; margin-bottom:2px; font-weight:600;">${who}</div>
+                            <div>${escapeHtml(m.text).replace(/\n/g, '<br>')}</div>
+                            ${m.time ? `<div class="chat-meta">${escapeHtml(m.time)}</div>` : ''}
+                        </div>`;
+                }).join('');
+                stream.scrollTop = stream.scrollHeight;
+            } catch (e) {
+                stream.innerHTML = `<div style="font-size:13px; color:var(--danger);">${escapeHtml(e.message)}</div>`;
+            }
+        }
+
+        async function sendClientTicket() {
+            const inp = document.getElementById('client-ticket-input');
+            const text = inp.value.trim();
+            if (!text) return;
+            const btn = document.getElementById('btn-send-ticket');
+            btn.disabled = true;
+            try {
+                await clientApi('/client/tickets', 'POST', { text });
+                inp.value = '';
+                haptic('success');
+                showToast('Сообщение отправлено в поддержку', 'success');
+                loadClientTickets();
+            } catch (e) {
+                haptic('error');
+                showToast(e.message, 'error');
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
+        async function closeClientTicket() {
+            try {
+                await clientApi('/client/tickets/close', 'POST');
+                haptic('success');
+                showToast('Тикет закрыт', 'success');
+                loadClientTickets();
+            } catch (e) {
+                showToast(e.message, 'error');
+            }
+        }
+
+        switchPlatform('ios');
+        loadProfile();
+    </script>
+</body>
+</html>

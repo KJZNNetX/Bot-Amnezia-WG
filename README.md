@@ -1,6 +1,8 @@
-# 🚀 KJZNNETx VPN Telegram Bot & WebApp 2.0
+# 🚀 KJZNNETx VPN Telegram Bot & WebApp v1.0.0
 
 Современная многосерверная система управления VPN-сетью (**AmneziaWG**, **Xray Reality / Dokodemo**, **WireGuard**) с интерактивной панелью **Telegram Mini Apps (WebApp)**, умным биллингом и точным аппаратным шейпером скорости (QoS).
+
+> Разработчик: [**StigMary**](https://github.com/StigMary/Bot-Amnezia-WG) · Версия: `v1.0.0` · Лицензия: `AGPL-3.0`
 
 ---
 

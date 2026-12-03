@@ -2,7 +2,7 @@
 
 Современная многосерверная система управления VPN-сетью (**AmneziaWG**, **Xray Reality / Dokodemo**, **WireGuard**) с интерактивной панелью **Telegram Mini Apps (WebApp)**, умным биллингом и точным аппаратным шейпером скорости (QoS).
 
-> Разработчик: [**StigMary**](https://github.com/StigMary/Bot-Amnezia-WG) · Версия: `v1.1.0` · Лицензия: `AGPL-3.0`
+> Разработчик: [**KJZNNetX**](https://github.com/KJZNNetX/Bot-Amnezia-WG) · Версия: `v1.1.0` · Лицензия: `AGPL-3.0`
 
 ---
 
@@ -73,7 +73,7 @@
 
 ### 1. Клонирование репозитория
 ```bash
-git clone https://github.com/StigMary/Bot-Amnezia-WG.git /opt/vpn_bot
+git clone https://github.com/KJZNNetX/Bot-Amnezia-WG.git /opt/vpn_bot
 cd /opt/vpn_bot
 ```
 

@@ -38,9 +38,9 @@ def _require(key: str) -> str:
 class Config:
     # --- Версия и разработчик ---
     version: str = BOT_VERSION
-    developer_name: str = field(default_factory=lambda: os.getenv("DEVELOPER_NAME", "StigMary"))
+    developer_name: str = field(default_factory=lambda: os.getenv("DEVELOPER_NAME", "KJZNNetX"))
     developer_url: str = field(
-        default_factory=lambda: os.getenv("DEVELOPER_URL", "https://github.com/StigMary/Bot-Amnezia-WG")
+        default_factory=lambda: os.getenv("DEVELOPER_URL", "https://github.com/KJZNNetX/Bot-Amnezia-WG")
     )
 
     # --- Секреты ---

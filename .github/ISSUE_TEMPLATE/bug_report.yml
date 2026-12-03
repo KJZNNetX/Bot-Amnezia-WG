@@ -64,7 +64,7 @@ body:
     attributes:
       label: Чек-лист
       options:
-        - label: Я проверил [open issues](https://github.com/StigMary/Bot-Amnezia-WG/issues) и убедился, что аналогичный баг ещё не зарепорчен.
+        - label: Я проверил [open issues](https://github.com/KJZNNetX/Bot-Amnezia-WG/issues) и убедился, что аналогичный баг ещё не зарепорчен.
           required: true
         - label: В логах/скриншотах нет токенов, приватных ключей и других секретов.
           required: true

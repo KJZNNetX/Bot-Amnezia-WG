@@ -48,6 +48,8 @@ from handlers.decorators import admin_only, admin_only_callback, rate_limit
 from vpn_engine import (
     apply_limit,
     delete_peer,
+    get_node_metrics,
+    get_node_ping,
     get_ru_metrics,
     get_ru_ping,
     get_vpn_stats,

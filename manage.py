@@ -148,13 +148,49 @@ def restart_services_if_systemd():
 
 # ─── КОМАНДЫ ─────────────────────────────────────────────────────────────────
 
+def _country_flag(country_code: str) -> str:
+    """Преобразует 2-буквенный код страны (ISO 3166-1) в эмодзи-флаг."""
+    cc = (country_code or "").strip().upper()
+    if len(cc) == 2 and cc.isalpha():
+        return "".join(chr(0x1F1E6 + ord(ch) - ord("A")) for ch in cc)
+    return "🌐"
+
+
+def _suggest_node_name(host: str = "local", index: int = 1) -> str:
+    """Предлагает название сервера по GeoIP (или нейтральное Node N при недоступности сети)."""
+    import json
+    import urllib.request
+
+    fallback = f"🌐 Node {index} ({'Main' if index == 1 else 'Remote'})"
+    target = "" if not host or host == "local" else host.strip()
+    url = f"https://ipwho.is/{target}?fields=success,country_code" if target else "https://ipwho.is/?fields=success,country_code"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "vpn-bot-setup/1.1"})
+        with urllib.request.urlopen(req, timeout=2.5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if data.get("success") and data.get("country_code"):
+            cc = str(data["country_code"]).upper()
+            flag = _country_flag(cc)
+            return f"{flag} {cc} Node {index}"
+    except Exception:
+        pass
+    return fallback
+
+
 def cmd_add_node():
     """Интерактивное добавление нового сервера/ноды."""
     print_banner("Добавление нового VPN-сервера")
     print("Мастер поможет быстро подключить новый сервер в систему.\n")
 
-    alias = prompt("1. Отображаемое имя (с эмодзи)", "🇳🇱 NL Server")
-    host_type = prompt("2. Это локальный или удаленный сервер? (remote/local)", "remote").lower()
+    lines = read_env_lines()
+    existing_indices = []
+    for line in lines:
+        m = re.match(r"^\s*NODE_(\d+)\s*=", line)
+        if m:
+            existing_indices.append(int(m.group(1)))
+    next_idx = max(existing_indices, default=0) + 1
+
+    host_type = prompt("1. Это локальный или удаленный сервер? (remote/local)", "remote").lower()
 
     if host_type == "local":
         host = "local"
@@ -180,21 +216,13 @@ def cmd_add_node():
                 print(yellow("Отменено."))
                 return
 
+    suggested_name = _suggest_node_name(host, next_idx)
+    alias = prompt("2. Отображаемое имя (можно оставить предложенное)", suggested_name)
     container = prompt("3. Имя Docker-контейнера на сервере", "amnezia-awg2")
     iface = prompt("4. Имя WireGuard-интерфейса в контейнере", "awg0")
 
     # Формируем строку NODE
     node_str = f"{alias}|{host}|{port}|{user}|{container}|{iface}"
-
-    # Находим следующий свободный индекс NODE_X
-    lines = read_env_lines()
-    existing_indices = []
-    for line in lines:
-        m = re.match(r"^\s*NODE_(\d+)\s*=", line)
-        if m:
-            existing_indices.append(int(m.group(1)))
-
-    next_idx = max(existing_indices, default=0) + 1
     key_name = f"NODE_{next_idx}"
 
     write_env_key(key_name, node_str)
@@ -269,7 +297,8 @@ def cmd_setup():
         print(green(f"✓ Обнаружен Docker-контейнер Amnezia: {default_cont}"))
 
     cont_name = prompt("Имя Docker-контейнера", default_cont)
-    srv_name = prompt("Отображаемое имя сервера в боте", "🇷🇺 RU Server (Main)")
+    suggested_srv = _suggest_node_name("local", 1)
+    srv_name = prompt("Отображаемое имя сервера в боте", suggested_srv)
 
     node_1 = f"{srv_name}|local|22|root|{cont_name}|awg0"
 

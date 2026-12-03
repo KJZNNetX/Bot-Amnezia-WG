@@ -326,14 +326,15 @@ def _fmt_speed(bytes_per_sec: float) -> str:
     return f"{bits:.1f} Tbps"
 
 
+_widget_net_prev: dict[str, tuple[int, int, float]] = {}
+
+
 def _get_widget_text() -> str:
-    """Собирает текст виджета с реальными скоростями SE и RU."""
-    global _last_net_io, _last_net_time, _last_rf_recv, _last_rf_sent, _last_rf_time
-    from vpn_engine import get_ru_metrics as get_rf_metrics, get_vpn_stats
+    """Собирает текст виджета с живыми метриками всех настроенных нод."""
+    from vpn_engine import get_node_metrics, get_vpn_stats
 
     now = time.time()
 
-    # ── Онлайн-счётчик ─────────────────────────────────────────────────────
     try:
         _stats = get_vpn_stats()
         _online = sum(1 for u in _stats if u["online_emoji"] == "🟢")
@@ -341,72 +342,60 @@ def _get_widget_text() -> str:
     except Exception:
         _online = _total = 0
 
-    # ── SE (локальный) ──────────────────────────────────────────────────────
-    cpu_se = psutil.cpu_percent(interval=None)
-    ram_se = psutil.virtual_memory().percent
-    uptime_se = str(datetime.now() - datetime.fromtimestamp(psutil.boot_time())).split(".")[0]
-    # убираем дни если меньше суток
-    if uptime_se.startswith("0:"):
-        uptime_se = uptime_se[2:]
-
-    curr_net = psutil.net_io_counters()
-    if _last_net_io is not None and (now - _last_net_time) > 0:
-        dt = now - _last_net_time
-        dl_se = (curr_net.bytes_recv - _last_net_io.bytes_recv) / dt
-        ul_se = (curr_net.bytes_sent - _last_net_io.bytes_sent) / dt
-    else:
-        dl_se = ul_se = 0.0
-    _last_net_io = curr_net
-    _last_net_time = now
-
     def _mini_bar(pct, width=6):
-        filled = int(round(pct / 100 * width))
+        filled = int(round(max(0.0, min(float(pct), 100.0)) / 100 * width))
         return "█" * filled + "░" * (width - filled)
 
-    se_cpu_bar = _mini_bar(cpu_se)
-    se_ram_bar = _mini_bar(ram_se)
-
-    # ── RU (удалённый) ──────────────────────────────────────────────────────
-    rf = get_rf_metrics()
-    if rf:
-        if _last_rf_recv > 0 and (now - _last_rf_time) > 0:
-            dt_rf = now - _last_rf_time
-            dl_rf = (rf["net_recv"] - _last_rf_recv) / dt_rf
-            ul_rf = (rf["net_sent"] - _last_rf_sent) / dt_rf
+    blocks = []
+    nodes = cfg.vpn_containers or [{"id": "main", "alias": "🌐 Primary Node", "host": "local"}]
+    for node in nodes:
+        nid = str(node.get("id") or node.get("alias") or "node")
+        alias = str(node.get("alias") or nid)
+        m = get_node_metrics(node) if node.get("host") != "local" else None
+        if node.get("host") == "local":
+            cpu_val = psutil.cpu_percent(interval=None)
+            ram_val = psutil.virtual_memory().percent
+            uptime_val = str(datetime.now() - datetime.fromtimestamp(psutil.boot_time())).split(".")[0]
+            if uptime_val.startswith("0:"):
+                uptime_val = uptime_val[2:]
+            net_io = psutil.net_io_counters()
+            rx_bytes, tx_bytes = net_io.bytes_recv, net_io.bytes_sent
+        elif m:
+            cpu_val = float(m.get("cpu", 0))
+            ram_val = float(m.get("ram", 0))
+            uptime_val = str(m.get("uptime", "—"))
+            if uptime_val.startswith("0:"):
+                uptime_val = uptime_val[2:]
+            rx_bytes = int(m.get("net_recv", 0))
+            tx_bytes = int(m.get("net_sent", 0))
         else:
-            dl_rf = ul_rf = 0.0
-        _last_rf_recv = rf["net_recv"]
-        _last_rf_sent = rf["net_sent"]
-        _last_rf_time = now
+            blocks.append(f"*{alias}*\n❌ `Недоступен`")
+            continue
 
-        ru_cpu_bar = _mini_bar(float(rf["cpu"]))
-        ru_ram_bar = _mini_bar(float(rf["ram"]))
-        ru_uptime = str(rf["uptime"])
-        if ru_uptime.startswith("0:"):
-            ru_uptime = ru_uptime[2:]
+        prev = _widget_net_prev.get(nid)
+        if prev and (now - prev[2]) > 0:
+            dt = now - prev[2]
+            dl_spd = max(0.0, (rx_bytes - prev[0]) / dt)
+            ul_spd = max(0.0, (tx_bytes - prev[1]) / dt)
+        else:
+            dl_spd = ul_spd = 0.0
+        _widget_net_prev[nid] = (rx_bytes, tx_bytes, now)
 
-        ru_block = (
-            "🇷🇺 *Россия  ·  RU Node*\n"
-            f"🖥 `{ru_cpu_bar}` {float(rf.get('cpu', 0)):.0f}%   💾 `{ru_ram_bar}` {float(rf.get('ram', 0)):.0f}%\n"
-            f"⬇️ `{_fmt_speed(dl_rf)}`   ⬆️ `{_fmt_speed(ul_rf)}`\n"
-            f"⏱ `{ru_uptime}`"
+        blocks.append(
+            f"*{alias}*\n"
+            f"🖥 `{_mini_bar(cpu_val)}` {cpu_val:.0f}%   💾 `{_mini_bar(ram_val)}` {ram_val:.0f}%\n"
+            f"⬇️ `{_fmt_speed(dl_spd)}`   ⬆️ `{_fmt_speed(ul_spd)}`\n"
+            f"⏱ `{uptime_val}`"
         )
-    else:
-        ru_block = "🇷🇺 *Россия  ·  RU Node*\n❌ `Недоступен`"
 
     _time_str = datetime.now().strftime("%H:%M:%S")
     _online_line = f"🟢 {_online} онлайн  |  👥 {_total} всего" if _total else ""
+    sep = "\n━━━━━━━━━━━━━━━━━━━━\n"
 
     return (
-        f"📊 *{cfg.project_name}  |  Мониторинг*\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        "🇸🇪 *Швеция  ·  SE Node*\n"
-        f"🖥 `{se_cpu_bar}` {cpu_se:.0f}%   💾 `{se_ram_bar}` {ram_se:.0f}%\n"
-        f"⬇️ `{_fmt_speed(dl_se)}`   ⬆️ `{_fmt_speed(ul_se)}`\n"
-        f"⏱ `{uptime_se}`\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        f"{ru_block}\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
+        f"📊 *{cfg.project_name}  |  Мониторинг*{sep}"
+        + sep.join(blocks)
+        + sep
         + (f"{_online_line}\n" if _online_line else "")
         + f"🔄 `{_time_str}`"
     )
@@ -591,11 +580,12 @@ def check_xray_crash(bot: "telebot.TeleBot") -> None:
                 c_ip = html.escape(str(c.get("ip", "")))
                 active_str += f"\n  • {c_name} <code>{c_ip}</code>  ↑{c['up_kb']}KB ↓{c['dn_kb']}KB"
 
+        node_label = html.escape(str(data.get("server_alias") or "VPN Node"))
         text = (
-            "⚠️ <b>XRAY ПЕРЕЗАПУСТИЛСЯ</b> на 🇷🇺 RU\n"
+            f"⚠️ <b>XRAY ПЕРЕЗАПУСТИЛСЯ</b> ({node_label})\n"
             f"🕐 <code>{html.escape(str(latest['ts']))}</code>\n"
             f"🔄 PID: <code>{html.escape(str(data.get('xray_pid', '?')))}</code>\n"
-            f"🌐 Соединений к SE: <code>{html.escape(str(data.get('conn_sw', '?')))}</code>\n"
+            f"🌐 Соединений: <code>{html.escape(str(data.get('conn_sw', '?')))}</code>\n"
             f"{active_str}"
         )
         _notify_admins(bot, text, parse_mode="HTML")

@@ -51,13 +51,13 @@ def _get_client_webapp_url() -> str:
 
 
 def _device_name_display(ip: str, client_alias: str, protocol: str = "") -> str:
-    """Формирует красивое имя устройства с локацией сервера (plain text)."""
+    """Формирует красивое имя устройства с эмодзи-меткой ноды из конфигурации."""
     flag = ""
-    proto_u = (protocol or "").upper()
-    if "SE" in proto_u.split() or "🇸🇪" in (protocol or ""):
-        flag = "🇸🇪 "
-    elif "RU" in proto_u.split() or "🇷🇺" in (protocol or ""):
-        flag = "🇷🇺 "
+    proto_clean = (protocol or "").strip()
+    if proto_clean:
+        first_tok = proto_clean.split()[0]
+        if first_tok and not first_tok[0].isalnum():
+            flag = f"{first_tok} "
 
     base = client_alias if client_alias else f"Конфигурация #{ip.split('.')[-1]}"
     return f"{flag}{base} (#{ip.split('.')[-1]})"

@@ -163,8 +163,8 @@ sudo systemctl restart vpn-bot vpn-webapp
 
 Система поддерживает **до 20 локальных и удалённых нод** (`NODE_1`..`NODE_20`) в формате:
 ```dotenv
-NODE_1="🇷🇺 RU Server (Main)|local|22|root|amnezia-awg2|awg0"
-NODE_2="🇸🇪 SE Exit-Node|198.51.100.20|2223|vpn_remote|amnezia-awg|awg0"
+NODE_1="⚡ Entry Node (Main)|local|22|root|amnezia-awg2|awg0"
+NODE_2="🛡️ Exit Node 2|198.51.100.20|2223|vpn_remote|amnezia-awg|awg0"
 ```
 
 ### Вариант 1: Рекомендуемый — через mTLS Node-Agent

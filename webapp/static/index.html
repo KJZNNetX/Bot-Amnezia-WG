@@ -56,8 +56,6 @@
             <div class="filter-tab active" onclick="setFilter('all', this)">🌍 Все</div>
             <div class="filter-tab" onclick="setFilter('online', this)">🟢 Онлайн</div>
             <div class="filter-tab" onclick="setFilter('expired', this)">🔴 Должники</div>
-            <div class="filter-tab" onclick="setFilter('SE', this)">🇸🇪 SE</div>
-            <div class="filter-tab" onclick="setFilter('RU', this)">🇷🇺 RU</div>
         </div>
 
         <div id="users-list">
@@ -897,7 +895,7 @@
             const conn = data.conn_sw || 0;
             const active = data.active_now || [];
             const activeNames = active.slice(0, 3).map(c => escapeHtml(c.name)).join(', ');
-            const connLabel = data.is_ru ? `🌐 ${conn} соед. → SE` : `🌐 ${conn} соед.`;
+            const connLabel = `🌐 ${conn} соед.`;
             const svcLabel = data.is_se ? 'Xray / Reality' : 'Xray';
             return `
                 <div id="${rowId}" class="srv-monitor-strip">
@@ -938,9 +936,10 @@
             if (srv) {
                 const serversListEl = document.getElementById('servers-list');
                 const servers = srv.servers && srv.servers.length ? srv.servers : [
-                    ...(srv.se ? [{ ...srv.se, alias: '🇸🇪 SE Server (Main)', id: 'SE' }] : []),
-                    ...(srv.ru ? [{ ...srv.ru, alias: '🇷🇺 RU Server (Node)', id: 'RU' }] : []),
+                    ...(srv.se ? [{ ...srv.se, alias: srv.se.alias || '🌐 Node 1', id: srv.se.id || 'node_1' }] : []),
+                    ...(srv.ru ? [{ ...srv.ru, alias: srv.ru.alias || '🌐 Node 2', id: srv.ru.id || 'node_2' }] : []),
                 ];
+                if (servers.length) renderServerFilterTabs(servers);
 
                 if (serversListEl && servers.length) {
                     serversListEl.innerHTML = servers.map(s => {
@@ -1016,6 +1015,22 @@
         // ─── Subscribers ─────────────────────────────────────────────────────
         function openCreateUserModal() {
             appAlert("⏳ Функция создания абонентов в панели находится в разработке.\n\nСоздавайте клиентов в приложении Amnezia VPN — они автоматически синхронизируются и появятся здесь!", "Скоро");
+        }
+
+        function renderServerFilterTabs(servers) {
+            const container = document.getElementById('user-filter-tabs');
+            if (!container || !Array.isArray(servers)) return;
+            container.querySelectorAll('.filter-tab[data-node-filter="1"]').forEach(el => el.remove());
+            servers.forEach(s => {
+                const alias = s.alias || s.name || s.id;
+                if (!alias) return;
+                const tab = document.createElement('div');
+                tab.className = 'filter-tab' + (currentFilter === alias ? ' active' : '');
+                tab.setAttribute('data-node-filter', '1');
+                tab.textContent = alias;
+                tab.onclick = () => setFilter(alias, tab);
+                container.appendChild(tab);
+            });
         }
 
         function setFilter(filter, el) {
@@ -1105,8 +1120,10 @@
                 else speedStr += 'M';
 
                 let flag = '🌐';
-                if (u.server && u.server.includes('SE')) flag = '🇸🇪';
-                else if (u.server && u.server.includes('RU')) flag = '🇷🇺';
+                if (u.server) {
+                    const tok = u.server.trim().split(/\s+/)[0];
+                    if (tok && !/^[A-Za-z0-9А-Яа-яЁё]/.test(tok)) flag = tok;
+                }
 
                 let dotCls = 'idle';
                 if (u.online_emoji === '🟢') dotCls = '';
@@ -1460,7 +1477,7 @@
             } else if (tab === 'now') {
                 const now = data.active_now || [];
                 const conn = data.conn_sw || 0;
-                const connLabel = data.is_ru ? `🌐 ${conn} соед. → SE` : `🌐 ${conn} соед.`;
+                const connLabel = `🌐 ${conn} соед.`;
                 let html = `<div style="font-size:12px; color:var(--text-muted); margin-bottom:8px;">Активны сейчас &nbsp;·&nbsp; ${connLabel}</div>`;
                 if (!now.length) {
                     html += '<div style="color:var(--text-muted); font-size:13px;">Никто не активен за последние 3 минуты</div>';
@@ -1511,7 +1528,7 @@
                         const conn = data.conn_sw || 0;
                         const active = data.active_now || [];
                         const activeNames = active.slice(0, 3).map(c => escapeHtml(c.name)).join(', ');
-                        const connLabel = data.is_ru ? `🌐 ${conn} соед. → SE` : `🌐 ${conn} соед.`;
+                        const connLabel = `🌐 ${conn} соед.`;
                         const svcLabel = data.is_se ? 'Xray / Reality' : 'Xray';
                         row.style.display = 'flex';
                         row.innerHTML = `

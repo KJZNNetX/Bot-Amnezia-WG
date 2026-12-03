@@ -47,3 +47,12 @@ Thumbs.db
 .vscode/
 *.swp
 *.swo
+
+docs/private/
+certs/
+*.key
+*.crt
+*.pem
+*.csr
+*.srl
+*.gpg

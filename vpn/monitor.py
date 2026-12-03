@@ -8,13 +8,20 @@ from typing import Any
 
 from config import cfg, logger
 from database import get_all_users
+from vpn.agent_client import agent_request, has_agent
 from vpn.peers import _get_amnezia_client_names, get_vpn_stats
 from vpn.transport import run_ssh_cmd, run_vpn_cmd
 
 
 def get_node_metrics(node: dict) -> dict[str, Any] | None:
-    """CPU, RAM, Uptime и счётчики сети с любого сервера (local или SSH)."""
+    """CPU, RAM, Uptime и счётчики сети с любого сервера (local, mTLS-агент или SSH)."""
     if not node:
+        return None
+
+    if node.get("host") != "local" and has_agent(node):
+        res = agent_request(node, "GET", "/metrics", timeout=6)
+        if res and res.get("ok") and isinstance(res.get("metrics"), dict):
+            return res["metrics"]
         return None
 
     remote_cmd = (
@@ -82,6 +89,12 @@ def get_ru_metrics() -> dict[str, Any] | None:
 def get_node_ping(node: dict) -> list[str]:
     """Пингует популярные сервисы с указанного сервера."""
     if not node:
+        return []
+
+    if node.get("host") != "local" and has_agent(node):
+        res = agent_request(node, "GET", "/ping", timeout=8)
+        if res and res.get("ok") and isinstance(res.get("results"), list):
+            return [str(x) for x in res["results"]]
         return []
 
     remote_cmd = (
@@ -279,34 +292,58 @@ def get_server_monitor_data(server_identifier: str = "RU", force: bool = False) 
             except Exception:
                 pass
         else:
-            pid_cmd = "docker inspect -f '{{.State.Pid}}' xray 2>/dev/null || docker inspect -f '{{.State.Pid}}' 3x-ui 2>/dev/null || pgrep -x xray || pgrep -f xray-linux-amd64 | head -1"
-            pid_out = run_ssh_cmd(host, port, pid_cmd, timeout=5, user=user)
-            if pid_out and pid_out.split()[0].isdigit() and pid_out.split()[0] != "0":
-                xray_pid = pid_out.split()[0]
-                xray_ok = True
+            if has_agent(target):
+                from urllib.parse import quote
 
-            if is_ru:
-                ru_ip_clean = (host or "").split("@")[-1].strip()
-                try:
-                    cmd = ["ss", "-tnH", "state", "established", "(", "sport", "=", ":443", ")"]
-                    out = subprocess.check_output(cmd, text=True)
-                    lines = [l for l in out.strip().splitlines() if l.strip()]
-                    conn_sw = len([l for l in lines if ru_ip_clean in l]) if ru_ip_clean else len(lines)
-                except Exception:
+                se_arg = quote((cfg.se_host or "").strip())
+                m_res = agent_request(target, "GET", f"/monitor?se_host={se_arg}", timeout=6)
+                if m_res and m_res.get("ok"):
+                    xray_ok = bool(m_res.get("xray_ok"))
+                    xray_pid = str(m_res.get("xray_pid") or "?")
+                    conn_sw = int(m_res.get("conn_sw") or 0)
+                if is_ru and conn_sw == 0:
+                    ru_ip_clean = (host or "").split("@")[-1].strip()
                     try:
-                        se_target = (cfg.se_host or "132.243.240.76").split("@")[-1].strip()
-                        ru_out = run_ssh_cmd(host, port, f"ss -tnH state established dst {se_target}:443", timeout=4, user=user)
-                        if ru_out:
-                            conn_sw = len([l for l in ru_out.strip().splitlines() if l.strip()])
+                        cmd = ["ss", "-tnH", "state", "established", "(", "sport", "=", ":443", ")"]
+                        out = subprocess.check_output(cmd, text=True)
+                        lines = [l for l in out.strip().splitlines() if l.strip()]
+                        conn_sw = len([l for l in lines if ru_ip_clean in l]) if ru_ip_clean else len(lines)
                     except Exception:
                         pass
             else:
-                try:
-                    out = run_ssh_cmd(host, port, "ss -tnH state established '( dport = :443 or sport = :443 )' | wc -l", timeout=4, user=user)
-                    if out and out.strip().isdigit():
-                        conn_sw = int(out.strip())
-                except Exception:
-                    pass
+                pid_cmd = "docker inspect -f '{{.State.Pid}}' xray 2>/dev/null || docker inspect -f '{{.State.Pid}}' 3x-ui 2>/dev/null || pgrep -x xray || pgrep -f xray-linux-amd64 | head -1"
+                pid_out = run_ssh_cmd(host, port, pid_cmd, timeout=5, user=user)
+                if pid_out and pid_out.split()[0].isdigit() and pid_out.split()[0] != "0":
+                    xray_pid = pid_out.split()[0]
+                    xray_ok = True
+
+                if is_ru:
+                    ru_ip_clean = (host or "").split("@")[-1].strip()
+                    try:
+                        cmd = ["ss", "-tnH", "state", "established", "(", "sport", "=", ":443", ")"]
+                        out = subprocess.check_output(cmd, text=True)
+                        lines = [l for l in out.strip().splitlines() if l.strip()]
+                        conn_sw = len([l for l in lines if ru_ip_clean in l]) if ru_ip_clean else len(lines)
+                    except Exception:
+                        try:
+                            se_target = (cfg.se_host or "").split("@")[-1].strip()
+                            ss_filter = (
+                                f"ss -tnH state established dst {se_target}:443"
+                                if se_target
+                                else "ss -tnH state established '( dport = :443 or sport = :443 )'"
+                            )
+                            ru_out = run_ssh_cmd(host, port, ss_filter, timeout=4, user=user)
+                            if ru_out:
+                                conn_sw = len([l for l in ru_out.strip().splitlines() if l.strip()])
+                        except Exception:
+                            pass
+                else:
+                    try:
+                        out = run_ssh_cmd(host, port, "ss -tnH state established '( dport = :443 or sport = :443 )' | wc -l", timeout=4, user=user)
+                        if out and out.strip().isdigit():
+                            conn_sw = int(out.strip())
+                    except Exception:
+                        pass
 
         # 3. Топ абонентов конкретного сервера по суммарному трафику
         all_stats = get_vpn_stats()

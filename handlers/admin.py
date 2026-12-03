@@ -304,11 +304,12 @@ def register(bot: telebot.TeleBot):
 
         import time as _t
 
-        wh_url = os.getenv("WEBHOOK_URL", "https://irc-loop-automatically-philips.trycloudflare.com").strip().rstrip("/")
-        app_url = f"{wh_url}?t={int(_t.time())}"
+        wh_url = os.getenv("WEBHOOK_URL", "").strip().rstrip("/")
+        app_url = f"{wh_url}?t={int(_t.time())}" if wh_url else ""
 
         inline_markup = InlineKeyboardMarkup()
-        inline_markup.row(InlineKeyboardButton("🌐 Открыть Web-Панель", web_app=WebAppInfo(url=app_url)))
+        if app_url:
+            inline_markup.row(InlineKeyboardButton("🌐 Открыть Web-Панель", web_app=WebAppInfo(url=app_url)))
         inline_markup.row(
             InlineKeyboardButton("🔄 Обновить", callback_data="admin_dash_refresh"),
             InlineKeyboardButton("💾 Скачать бэкап", callback_data="admin_backup_db"),
@@ -318,10 +319,13 @@ def register(bot: telebot.TeleBot):
         )
 
         reply_markup = ReplyKeyboardMarkup(resize_keyboard=True)
-        reply_markup.row(
-            KeyboardButton("🌐 Web-Панель", web_app=WebAppInfo(url=app_url)),
-            KeyboardButton("💾 Бэкап БД"),
-        )
+        if app_url:
+            reply_markup.row(
+                KeyboardButton("🌐 Web-Панель", web_app=WebAppInfo(url=app_url)),
+                KeyboardButton("💾 Бэкап БД"),
+            )
+        else:
+            reply_markup.row(KeyboardButton("💾 Бэкап БД"))
         reply_markup.row(KeyboardButton("🔄 Сводка"))
 
         return dash_text, inline_markup, reply_markup, app_url
@@ -335,12 +339,13 @@ def register(bot: telebot.TeleBot):
     @bot.message_handler(commands=["start"], func=lambda m: m.from_user.id in getattr(cfg, "admin_ids", [cfg.admin_id]))
     def cmd_start_admin(message):
         dash_text, inline_markup, reply_markup, app_url = _build_admin_dashboard()
-        with contextlib.suppress(Exception):
-            from telebot.types import MenuButtonWebApp, WebAppInfo
-            bot.set_chat_menu_button(
-                chat_id=message.chat.id,
-                menu_button=MenuButtonWebApp(type="web_app", text="Web-Панель", web_app=WebAppInfo(url=app_url))
-            )
+        if app_url:
+            with contextlib.suppress(Exception):
+                from telebot.types import MenuButtonWebApp, WebAppInfo
+                bot.set_chat_menu_button(
+                    chat_id=message.chat.id,
+                    menu_button=MenuButtonWebApp(type="web_app", text="Web-Панель", web_app=WebAppInfo(url=app_url))
+                )
         bot.send_message(
             message.chat.id,
             dash_text,
@@ -371,7 +376,7 @@ def register(bot: telebot.TeleBot):
         _send_backup_files(call.message.chat.id)
 
     def _send_cf_vless(chat_id):
-        url_file = "/home/vpnuser/vpn_url.txt"
+        url_file = os.getenv("CF_VPN_URL_FILE", os.path.join(cfg.data_dir, "vpn_url.txt"))
         if not os.path.exists(url_file):
             bot.send_message(chat_id, "⚠️ Файл туннеля не найден. Возможно, служба cloudflared-vpn выключена.")
             return
@@ -379,6 +384,9 @@ def register(bot: telebot.TeleBot):
             url = f.read().strip()
         domain = url.replace("https://", "").split("/")[0]
         uuid = cfg.cf_vless_uuid
+        if not uuid:
+            bot.send_message(chat_id, "⚠️ Переменная CF_VLESS_UUID не задана в .env.")
+            return
         vless_link = f"vless://{uuid}@{domain}:443?type=ws&security=tls&path=%2Fvpn-cf&host={domain}&sni={domain}#SE-Cloudflare-WS"
 
         qr_file = os.path.join(cfg.data_dir, "cf_vpn_qr.png")
@@ -885,29 +893,34 @@ def register(bot: telebot.TeleBot):
             ru = next((c for c in cfg.vpn_containers if "RU" in c["alias"]), None)
             if ru:
                 try:
-                    ssh_target = (
-                        f"{ru['user']}@{ru['host']}"
-                        if ru.get("user") and "@" not in str(ru["host"])
-                        else ru["host"]
-                    )
-                    subprocess.run(
-                        [
-                            "ssh",
-                            "-p",
-                            str(ru["port"]),
-                            "-o",
-                            "StrictHostKeyChecking=yes",
-                            "-o",
-                            f"UserKnownHostsFile={os.path.expanduser('~/.ssh/known_hosts')}",
-                            ssh_target,
-                            "sudo",
-                            "docker",
-                            "restart",
-                            ru["name"],
-                        ],
-                        capture_output=True,
-                        timeout=25,
-                    )
+                    from vpn.agent_client import agent_request, has_agent
+
+                    if has_agent(ru):
+                        agent_request(ru, "POST", "/service/restart", {"container": ru["name"]}, timeout=25)
+                    else:
+                        ssh_target = (
+                            f"{ru['user']}@{ru['host']}"
+                            if ru.get("user") and "@" not in str(ru["host"])
+                            else ru["host"]
+                        )
+                        subprocess.run(
+                            [
+                                "ssh",
+                                "-p",
+                                str(ru["port"]),
+                                "-o",
+                                "StrictHostKeyChecking=yes",
+                                "-o",
+                                f"UserKnownHostsFile={os.path.expanduser('~/.ssh/known_hosts')}",
+                                ssh_target,
+                                "sudo",
+                                "docker",
+                                "restart",
+                                ru["name"],
+                            ],
+                            capture_output=True,
+                            timeout=25,
+                        )
                     from vpn_engine import auto_apply_qos
                     auto_apply_qos()
                     bot.edit_message_text("✅ RU перезапущен и QoS восстановлен!", call.message.chat.id, call.message.message_id)

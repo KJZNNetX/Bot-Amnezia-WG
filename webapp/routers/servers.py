@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from config import cfg, logger
 from database import log_audit
+from vpn.agent_client import agent_request, has_agent
 from vpn.transport import _SSH_BASE_OPTS, run_ssh_cmd
 from vpn_engine import auto_apply_qos
 from webapp.auth import require_admin
@@ -111,6 +112,9 @@ def _restart_docker_or_systemd(target: dict | None, container: str, systemd_unit
         else:
             subprocess.run(["sudo", "systemctl", "restart", systemd_unit], timeout=15)
         return
+    if has_agent(target):
+        agent_request(target, "POST", "/service/restart", {"container": container, "service": systemd_unit}, timeout=25)
+        return
     user = target.get("user") or "root"
     sudo_cmd = f"if sudo docker inspect {c_quoted} >/dev/null 2>&1; then sudo docker restart {c_quoted}; else sudo systemctl restart {u_quoted}; fi"
     _ssh_exec_list(target["host"], str(target.get("port") or 22), user, sudo_cmd)
@@ -120,6 +124,24 @@ def _restart_docker_or_systemd(target: dict | None, container: str, systemd_unit
 async def get_server_services_endpoint(side: str, admin=Depends(require_admin)):
     target, is_ru, is_se = _resolve_target(side)
     services = []
+
+    if target and target.get("host") != "local" and has_agent(target):
+        c_name = _safe_container_name(target.get("name") or "amnezia-awg2")
+        ag_srv = agent_request(target, "GET", f"/services?container={c_name}", timeout=6) or {}
+        st = ag_srv.get("container") or "stopped"
+        services.append({
+            "name": f"AmneziaWG ({c_name})",
+            "status": st,
+            "action": "restart_container",
+            "action_label": "🔄 Рестарт" if st == "running" else "🔄 Запуск",
+        })
+        if is_ru:
+            xray_st = ag_srv.get("xray") or "unknown"
+            services.append({"name": "Xray Bridge (RU)", "status": xray_st, "action": "restart_xray", "action_label": "🔄 Рестарт"})
+            dns_st = ag_srv.get("dnsmasq")
+            if dns_st and dns_st != "inactive":
+                services.append({"name": "DNS (dnsmasq)", "status": dns_st, "action": None, "action_label": None})
+        return {"ok": True, "side": side, "services": services}
 
     if target:
         c_name = _safe_container_name(target.get("name") or "amnezia-awg2")
@@ -230,6 +252,8 @@ async def server_action(side: str, action: str, admin=Depends(require_admin)):
             def _restart_cont():
                 if target["host"] == "local":
                     subprocess.run(["docker", "restart", c_name], timeout=20)
+                elif has_agent(target):
+                    agent_request(target, "POST", "/service/restart", {"container": c_name}, timeout=25)
                 else:
                     user = target.get("user") or "root"
                     _ssh_exec_list(
@@ -260,6 +284,8 @@ async def server_action(side: str, action: str, admin=Depends(require_admin)):
         if target:
             if target["host"] == "local":
                 subprocess.Popen(["sudo", "reboot"])
+            elif has_agent(target):
+                agent_request(target, "POST", "/system/reboot", {}, timeout=10)
             else:
                 user = target.get("user") or "root"
                 dest = f"{user}@{target['host']}" if user and "@" not in target["host"] else target["host"]

@@ -124,6 +124,17 @@ def apply_limit(ip: str, speed: str, server_alias: str) -> bool:
     if target["host"] == "local":
         run_vpn_cmd(target, ["sh", "-c", cmd_str], capture=False)
     else:
+        from vpn.agent_client import agent_request, has_agent
+
+        if has_agent(target):
+            res = agent_request(
+                target,
+                "POST",
+                "/vpn-op",
+                {"op": "tc_apply", "container": target["name"], "iface": raw_iface, "ip": ip, "speed": speed},
+                timeout=15,
+            )
+            return bool(res and res.get("ok"))
         _run_remote_tc(target["host"], target["port"], cmd_str, timeout=15, user=target.get("user") or "root")
     return True
 

@@ -11,6 +11,7 @@ manage.py — Консольный мастер управления VPN Bot & W
 
 import os
 import re
+import secrets
 import shlex
 import subprocess
 import sys
@@ -275,6 +276,15 @@ def cmd_setup():
     write_env_key("BOT_TOKEN", token)
     write_env_key("ADMIN_ID", admin_id)
     write_env_key("NODE_1", node_1)
+
+    # Автогенерация криптографических секретов, если в .env остались заглушки
+    env_text = "".join(read_env_lines())
+    for secret_key in ("WEBHOOK_SECRET", "ADMIN_API_KEY", "BACKUP_ENCRYPTION_KEY"):
+        m = re.search(rf"^\s*{secret_key}\s*=\s*\"?([^\n\"]*)\"?", env_text, re.MULTILINE)
+        cur_val = m.group(1).strip() if m else ""
+        if not cur_val or "generate_random" in cur_val:
+            write_env_key(secret_key, secrets.token_hex(24))
+    print(green("✓ Крипто-ключи WEBHOOK_SECRET, ADMIN_API_KEY и BACKUP_ENCRYPTION_KEY сгенерированы."))
 
     # 4. Additional node?
     extra = prompt("\nШаг 4: Хотите подключить второй (удаленный) сервер прямо сейчас? (y/N)", "n").lower()

@@ -1,236 +1,224 @@
 <div align="center">
 
-# 🚀 KJZNNETx VPN Telegram Bot & WebApp v1.1.0
+# 🚀 KJZNNETx VPN Control Plane & WebApp (v1.1.0)
 
-**Мультисерверная платформа управления VPN-инфраструктурой (`AmneziaWG`, `Xray Reality / Dokodemo`, `WireGuard`) с Admin CRM, клиентским Telegram Mini App (`/client`), аппаратным QoS-шейпером и mTLS Node-Agent.**
+**Multi-server VPN infrastructure control plane (`AmneziaWG`, `WireGuard`, `Xray`) built with FastAPI, Telegram Mini Apps, deterministic Linux `tc` traffic shaping, and Zero-Shell mTLS Node-Agents.**
 
 [![CI](https://github.com/KJZNNetX/Bot-Amnezia-WG/actions/workflows/ci.yml/badge.svg)](https://github.com/KJZNNetX/Bot-Amnezia-WG/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/Python-3.10%20%7C%203.11%20%7C%203.12-3776AB?style=flat-square&logo=python&logoColor=white)
-![FastAPI](https://img.shields.io/badge/FastAPI-Mini%20App-009688?style=flat-square&logo=fastapi&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-Control%20Plane-009688?style=flat-square&logo=fastapi&logoColor=white)
+![Transport](https://img.shields.io/badge/Transport-Zero--Shell%20mTLS-10b981?style=flat-square)
 ![License](https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square)
-![Version](https://img.shields.io/badge/Release-v1.1.0-0ea5e9?style=flat-square)
 
-> Разработчик: [**KJZNNetX**](https://github.com/KJZNNetX/Bot-Amnezia-WG) · Telegram: [@kjznnetx](https://t.me/kjznnetx)
+🇺🇸 **English** · [🇷🇺 Русская версия](./README_RU.md)
 
-[Возможности](#-возможности) · [Скриншоты](#-интерфейс-showcase) · [Архитектура](#-архитектура-и-безопасность) · [Установка](#-быстрая-установка) · [Ноды и mTLS](#-управление-нодами-и-mtls-агент) · [Конфигурация](#-конфигурация-env)
+[Architecture](#-architecture--security) · [Traffic Shaping (`tc`)](#-traffic-shaping-linux-tc) · [Features](#-core-capabilities) · [Showcase](#-interface-showcase) · [Deployment](#-quick-start) · [Configuration](#-environment-configuration)
 
 </div>
 
 ---
 
-## 🌟 Возможности
+## 🏗️ Architecture & Security
 
-### 📱 Admin CRM (Telegram Mini App & Web)
-* **Дашборд нод в реальном времени:** мониторинг CPU, RAM, диска, входящей/исходящей скорости, статуса `Xray / Reality`, числа активных соединений и онлайна клиентов по каждой ноде.
-* **Графики 24ч и диагностика:** история системной нагрузки (CPU / RAM) и сетевого трафика (RX / TX в Мбит/с), замер пинга до 5 целевых узлов и управление сервисами (`AmneziaWG`, `Xray`, `3X-UI`, `dnsmasq`, `vpn-bot`) прямо из модального окна сервера.
-* **Управление абонентами:** мгновенный поиск, фильтрация (`Все`, `Онлайн`, `Должники`, по конкретным нодам), массовые операции (`+30 дн.`, массовые сообщения, удаление), карточка клиента, просмотр/копирование `.conf` и `vpn://`, генерация QR-кодов и перевыпуск ключей.
-* **Аппаратный шейпер скорости (QoS) на базе `tc`:**
-  * **Download (Egress):** классы `HTB` со строгим `rate == ceil` (без неконтролируемых всплесков и овербукинга);
-  * **Upload (Ingress):** `Ingress policing` (`action drop`) для профилей `10`, `30`, `50`, `100` Мбит/с, `Max` и режима «Карцер» для должников.
-* **Зал ожидания и автосинхронизация:** автоматический импорт имён пиров из `/opt/amnezia/awg/clientsTable`, список ожидающих привязки Telegram-пользователей и быстрая регистрация новых пиров.
-* **Центр связи, аудит и настройки:** тикет-система с перепиской и доставкой ответов в Telegram, массовая рассылка, журнал аудита действий администраторов (`audit`), настройка порогов аномалий, CSV-экспорт (с защитой от formula injection) и зашифрованные бэкапы БД.
+KJZNNETx separates the **central control plane** (Telegram bot + FastAPI WebApp + SQLite WAL state) from **managed VPN nodes**, minimizing lateral-movement risk and eliminating interactive shell execution between hosts.
 
-### 👤 Клиентский Mini App (`/client`) и Telegram-бот
-* **Личный кабинет абонента:** единый статус подписки, список подключённых устройств с трафиком/лимитом и переименованием устройств (с проверкой владельца — защита от IDOR).
-* **Оплата и чеки:** отображение актуальных банковских реквизитов/СБП, загрузка фото или PDF-чека (до 10 МБ с проверкой magic bytes) и мгновенная пересылка администратору в Telegram.
-* **Подключение и поддержка:** встроенные инструкции (iOS / Android / ПК) и двусторонний чат с поддержкой прямо в Mini App.
-* **Бот-админка (`/start`):** сводка по нодам и онлайну, кнопка открытия WebApp, ручной шифрованный бэкап, а также генерация VLESS-WS QR/ссылки при использовании Cloudflare Tunnel (`CF_VLESS_UUID`).
+```text
+┌───────────────────────────────┐        mTLS (TLS 1.3 / X.509)         ┌────────────────────────────────┐
+│   Controller Node             │ ────────────────────────────────────▶ │   Managed VPN Node             │
+│                               │   LifoQueue keep-alive + TCP_NODELAY  │                                │
+│  • Telegram Bot (bot.py)      │   Strict JSON Operation Allowlist     │  • agent/node_agent.py (:9443) │
+│  • FastAPI CRM & /client UI   │ ◀──────────────────────────────────── │  • Least-privilege sudoers     │
+│  • SQLite (WAL) + Scheduler   │        Host & Peer Telemetry          │  • WireGuard / AmneziaWG       │
+│  • GPG AES-256 Backups        │                                       │  • Linux tc (HTB + Ingress)    │
+└───────────────────────────────┘   (SSH ControlMaster fallback opt.)   └────────────────────────────────┘
+```
+
+### 1. Zero-Shell mTLS Node-Agent (`agent/node_agent.py`, `vpn/agent_client.py`)
+* **No Interactive SSH Required:** Managed nodes expose a lightweight HTTPS server authenticated via mutual TLS (`NODE_AGENT_CA`, `NODE_AGENT_CERT`, `NODE_AGENT_KEY`). Once mTLS is active, controller SSH keys on remote nodes can be revoked entirely.
+* **Low-Latency Connection Pooling:** `vpn/agent_client.py` maintains a thread-safe `queue.LifoQueue` pool of persistent HTTP/1.1 keep-alive TLS sockets with `TCP_NODELAY`, avoiding TLS handshake overhead across concurrent FastAPI workers.
+* **Strict Allowlist Execution:** The agent validates every parameter (interface name, container name, IPv4 CIDR/address, traffic-control profile) and dispatches only allowlisted operations (`awg`/`wg show`, peer management, `tc` shaping rules, host metrics, and systemd/Docker service lifecycle) with zero shell interpolation.
+* **SSH ControlMaster Fallback (`vpn/transport.py`):** Nodes without `NODE_X_AGENT` automatically fall back to multiplexed SSH with mandatory `StrictHostKeyChecking=yes` verified against `known_hosts`.
+
+### 2. Traffic Shaping (`Linux tc`) (`vpn/qos.py`)
+Per-peer bandwidth governance runs natively in the Linux kernel using `iproute2` (`tc`):
+* **Egress / Download (`HTB`):** Hierarchical Token Bucket classes configured with strict `rate == ceil` to prevent burst overbooking and stabilize throughput under shared load.
+* **Ingress / Upload (`Ingress Policing`):** Per-IP ingress filters with `action drop` above configured rate tiers (`10`, `30`, `50`, `100` Mbps, unlimited, or suspended).
+* **Boot-Time Reconciliation:** Stored per-peer limits are automatically re-applied across all active nodes on WebApp startup.
+
+### 3. Control Plane Security & Persistence
+* **Dual Authentication (`webapp/auth.py`):**
+  * **Telegram Mini App:** Cryptographic HMAC-SHA256 validation of `X-Telegram-Init-Data` with `auth_date` freshness checks.
+  * **Browser CRM Session:** `POST /api/auth/login` exchanges `ADMIN_API_KEY` (via constant-time `hmac.compare_digest`) for a signed `HttpOnly`, `SameSite=Lax` cookie, protected by per-IP sliding-window rate limiting and lockout.
+* **HTTP Hardening (`webapp/main.py`):** Strict `Content-Security-Policy`, `X-Frame-Options`, `X-Content-Type-Options`, and `Referrer-Policy` headers; localhost-only Uvicorn binding (`127.0.0.1:8080`) behind a TLS reverse proxy.
+* **Encrypted Backups (`tasks.py`, `scripts/backup.sh`):** Hot SQLite `.backup` snapshots packaged and encrypted with GPG AES-256 (`BACKUP_ENCRYPTION_KEY`); plaintext database transmission is blocked by default when no key is configured.
+* **Systemd Sandboxing & CI:** Production units use `NoNewPrivileges=true` and `ProtectSystem=full`; [ci.yml](.github/workflows/ci.yml) enforces `ruff`, `compileall`, `bandit` SAST, and `23` `pytest` security & CRM tests.
 
 ---
 
-## 📸 Интерфейс (Showcase)
+## 🌟 Core Capabilities
+
+### 📱 Admin WebApp CRM (`/`)
+* **Real-Time Fleet Telemetry:** Live CPU, RAM, disk, RX/TX bandwidth counters, service health, active connection counts, and 24-hour historical system/network charts per node.
+* **Subscriber & Key Lifecycle:** Search, dynamic per-node filtering, bulk actions, peer metadata cards, `.conf` / `vpn://` / QR export, and key regeneration.
+* **Waiting Room & Peer Discovery:** Automatic name import from `/opt/amnezia/awg/clientsTable`, unbound peer queue, and Telegram user registration workflow.
+* **Operations & Audit:** Support ticket queue with Telegram delivery, targeted broadcasts, searchable admin audit log (`audit`), threshold alerts, and formula-injection-safe CSV exports.
+
+### 👤 Client Portal (`/client`) & Telegram Bot (`bot.py`)
+* **Self-Service Mini App:** Unified subscription status, per-device traffic telemetry, IDOR-protected device renaming, platform setup guides, and integrated support chat.
+* **Admin Bot Commands:** Live cluster status summary, 24h utilization charts, multi-target latency diagnostics, and manual encrypted backup trigger.
+
+---
+
+## 📸 Interface Showcase
 
 <div align="center">
 
-| 🤖 Telegram Бот (`/start`) | 📱 Главный Дашборд WebApp (`v1.1.0`) |
+| 🤖 Telegram Bot (`/start`) | 📱 WebApp Dashboard (`v1.1.0`) |
 |:---:|:---:|
 | <img src="docs/screenshots/01_telegram_bot.png" width="380" alt="Telegram Bot" /> | <img src="docs/screenshots/02_dashboard.png" width="380" alt="Dashboard" /> |
 
-| 👥 Список абонентов (Ноды и статусы) | 📦 Массовые операции над абонентами |
+| 👥 Subscriber Directory & Node Filters | 📦 Bulk Subscriber Actions |
 |:---:|:---:|
 | <img src="docs/screenshots/03_subscribers.png" width="380" alt="Subscribers" /> | <img src="docs/screenshots/10_batch_operations.png" width="380" alt="Batch Operations" /> |
 
-| ⚙️ Управление сервером и службами | 📊 Мониторинг системы 24ч (CPU / RAM) |
+| ⚙️ Node Services & Diagnostics | 📊 24h System Telemetry (CPU / RAM) |
 |:---:|:---:|
 | <img src="docs/screenshots/04_server_control.png" width="380" alt="Server Control" /> | <img src="docs/screenshots/05_chart_system.png" width="380" alt="CPU and RAM Chart" /> |
 
-| 🌐 Мониторинг сети 24ч (RX / TX Трафик) | 👤 Карточка абонента и статистика |
+| 🌐 24h Network Throughput (RX / TX) | 👤 Subscriber Card & Telemetry |
 |:---:|:---:|
 | <img src="docs/screenshots/06_chart_network.png" width="380" alt="Network Bandwidth Chart" /> | <img src="docs/screenshots/07_user_card.png" width="380" alt="User Details Card" /> |
 
-| ⚡ Аппаратный шейпинг QoS (Лимиты / Карцер) | 💳 Продление подписки и биллинг |
-|:---:|:---:|
-| <img src="docs/screenshots/08_user_speeds.png" width="380" alt="Speed Limiter QoS" /> | <img src="docs/screenshots/09_subscription_renewal.png" width="380" alt="Subscription Renewal" /> |
-
-| 📄 Конфиг `.conf` и перевыпуск ключей | 📲 QR-код (WireGuard / Amnezia) |
+| 📄 Configuration Export (`.conf`) | 📲 QR Provisioning |
 |:---:|:---:|
 | <img src="docs/screenshots/11_user_config_text.png" width="380" alt="User Config Text" /> | <img src="docs/screenshots/12_user_config_qr.png" width="380" alt="User Config QR" /> |
 
-| 🚪 Зал ожидания (Telegram + Пиры) | 💬 Список обращений (Тикеты) |
+| 🚪 Waiting Room & Peer Queue | 💬 Support Tickets |
 |:---:|:---:|
 | <img src="docs/screenshots/13_waiting_room.png" width="380" alt="Waiting Room" /> | <img src="docs/screenshots/14_tickets_list.png" width="380" alt="Tickets List" /> |
 
-| 🧑‍💻 Чат с клиентом в тикете | 📢 Массовая системная рассылка |
+| 🧑‍💻 Ticket Conversation | 📢 System Broadcast |
 |:---:|:---:|
 | <img src="docs/screenshots/15_ticket_chat.png" width="380" alt="Ticket Chat" /> | <img src="docs/screenshots/16_broadcast.png" width="380" alt="Broadcast" /> |
 
-| 📋 Журнал аудита безопасности | ⚙️ Настройки порогов и бэкапы БД |
+| 📋 Security Audit Log | ⚙️ Thresholds, Sync & Encrypted Backups |
 |:---:|:---:|
 | <img src="docs/screenshots/17_audit_log.png" width="380" alt="Audit Log" /> | <img src="docs/screenshots/18_settings_backups.png" width="380" alt="Settings and Backups" /> |
 
-| 🔐 Вход по API-ключу (HttpOnly сессия) | 📱 Клиентский Mini App — Кабинет |
+| 🔐 API-Key Browser Login (`HttpOnly`) | 📱 Client Portal (`/client`) |
 |:---:|:---:|
 | <img src="docs/screenshots/19_admin_login.png" width="380" alt="Admin Login" /> | <img src="docs/screenshots/20_client_cabinet.png" width="380" alt="Client Mini App Cabinet" /> |
-
-| 💳 Клиентский Mini App — Оплата и чек | 🛠️ Клиентский Mini App — Инструкции и чат |
-|:---:|:---:|
-| <img src="docs/screenshots/21_client_payment.png" width="380" alt="Client Mini App Payment" /> | <img src="docs/screenshots/22_client_help.png" width="380" alt="Client Mini App Help" /> |
 
 </div>
 
 ---
 
-## 🔒 Архитектура и безопасность
+## 📁 Project Structure
 
-### Сетевой транспорт: mTLS Node-Agent + SSH Fallback
-* **Zero-Shell mTLS Node-Agent (`agent/node_agent.py` + `vpn/agent_client.py`):** удалённые VPN-ноды могут управляться без открытого SSH-доступа со стороны управляющего узла — по взаимному TLS (mTLS, TLS 1.2+/1.3 с проверкой клиентского и серверного сертификатов, `TCP_NODELAY` и общим `LifoQueue` пулом keep-alive соединений). Агент принимает только строгий allowlist операций (`awg`/`wg show`, управление пирами, `tc` QoS, метрики, статус/рестарт разрешённых сервисов) без передачи произвольных shell-команд.
-* **SSH ControlMaster Fallback (`vpn/transport.py`):** если для ноды не задан `NODE_X_AGENT`, используется SSH с мультиплексированием сокетов и обязательной проверкой хоста `StrictHostKeyChecking=yes` по `known_hosts`.
-
-### Защита WebApp, данных и CI
-* **Аутентификация:** криптографическая проверка Telegram WebApp `initData` (HMAC-SHA256 с проверкой `auth_date`), поддержка браузерной авторизации администратора по `ADMIN_API_KEY` с выдачей подписанной `HttpOnly` cookie-сессии и защитой от перебора (rate limiting + временная блокировка IP).
-* **Security Headers & CSP:** строгие заголовки `Content-Security-Policy`, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`.
-* **Шифрование бэкапов:** горячий `.backup` SQLite (`vpn_bot.db`) пакуется и шифруется через GPG AES-256 (`BACKUP_ENCRYPTION_KEY`); отправка незашифрованной БД при отсутствии ключа заблокирована.
-* **Права и изоляция:** `uvicorn` слушает только `127.0.0.1:8080` за обратным прокси (Cloudflare Tunnel / Nginx), `.env` создаётся с правами `0600`, `data/` — `0700`, `systemd`-юниты запускаются с `NoNewPrivileges=true` и `ProtectSystem=full`.
-* **Тесты и аудит:** CI-пайплайн ([ci.yml](.github/workflows/ci.yml)) прогоняет `ruff`, `compileall`, `bandit` SAST и `23` unit/security-теста (`pytest`).
-
-### Структура проекта
 ```text
-├── agent/node_agent.py       # Изолированный mTLS Node-Agent для удалённых серверов
-├── bot.py                    # Точка входа Telegram-бота (webhook / polling)
-├── config.py                 # Конфигурация из .env, парсинг NODE_1..NODE_20 и секретов
-├── manage.py                 # CLI-мастер (setup, add-node, list-nodes, test)
-├── tasks.py                  # Планировщик: метрики, биллинг, автобэкапы, алерты Xray
-├── db/                       # Модульный слой SQLite (WAL-пул, миграции, пользователи, тикеты, аудит)
-├── handlers/                 # Обработчики команд и callback-меню Telegram (admin, client, decorators)
-├── vpn/                      # Движок VPN: mTLS-клиент, SSH-транспорт, пиры, QoS (tc), мониторинг
-├── webapp/                   # FastAPI приложение, auth, routers/ (API), static/ (Admin CRM + Client Mini App)
-├── scripts/backup.sh         # Локальное резервное копирование
-└── tests/                    # Тесты безопасности и CRM (test_security.py, test_crm.py)
+├── agent/node_agent.py       # Isolated mTLS HTTP agent for managed VPN nodes
+├── bot.py                    # Telegram bot entrypoint (webhook / polling)
+├── config.py                 # Typed environment loader & dynamic NODE_1..20 parser
+├── manage.py                 # CLI wizard (setup, add-node, list-nodes, test) + GeoIP name suggestion
+├── tasks.py                  # Background scheduler (metrics, alerts, encrypted backups)
+├── db/                       # Modular SQLite (WAL) layer (users, tickets, audit, system)
+├── handlers/                 # Telegram admin & client handlers with RBAC decorators
+├── vpn/                      # Node transport (mTLS pool + SSH), peer sync, tc QoS, monitoring
+├── webapp/                   # FastAPI app, HMAC/session auth, modular routers/, static/ UI
+├── scripts/backup.sh         # Local encrypted snapshot script
+└── tests/                    # Automated security & CRM test suite (pytest)
 ```
 
 ---
 
-## 📋 Системные требования
+## 📋 Requirements
 
-* **ОС:** Ubuntu 22.04 / 24.04 LTS или Debian 11 / 12.
-* **Python:** 3.10, 3.11 или 3.12.
-* **Docker:** Docker Engine + VPN-контейнер AmneziaWG (`amnezia-awg2` или совместимый `amnezia-awg` / `wg`).
-* **Системные пакеты:** `iproute2`, `qrencode`, `curl`, `gnupg` (для шифрованных бэкапов).
+* **OS:** Ubuntu 22.04 / 24.04 LTS or Debian 11 / 12
+* **Python:** 3.10, 3.11, or 3.12
+* **Container Runtime:** Docker Engine + WireGuard / AmneziaWG container (`amnezia-awg2`, `amnezia-awg`, or `wg`)
+* **System Packages:** `iproute2`, `qrencode`, `curl`, `gnupg`
 
 ---
 
-## 🚀 Быстрая установка
+## 🚀 Quick Start
 
-### 1. Клонирование репозитория
 ```bash
 git clone https://github.com/KJZNNetX/Bot-Amnezia-WG.git /opt/vpn_bot
 cd /opt/vpn_bot
-```
-
-### 2. Автоматический установщик
-```bash
 chmod +x install.sh update.sh
 ./install.sh
 ```
-Установщик проверит системные пакеты и Docker, создаст `.venv`, установит зависимости из `requirements.txt`, подготовит каталоги (`data/` с правами `700`, `.env` с правами `600`) и запустит мастер первоначальной настройки.
 
-### 3. Консольный мастер управления (`manage.py`)
+`install.sh` verifies dependencies, creates `.venv`, initializes restricted directories (`data/` `0700`, `.env` `0600`), and launches the setup wizard (`manage.py`).
+
+### CLI Management (`manage.py`)
 ```bash
-python3 manage.py setup       # Повторная настройка .env (автогенерация WEBHOOK_SECRET, ADMIN_API_KEY, BACKUP_ENCRYPTION_KEY)
-python3 manage.py add-node    # Интерактивное добавление новой VPN-ноды
-python3 manage.py list-nodes  # Список всех нод и их доступность
-python3 manage.py test        # Диагностика окружения, .env, SQLite и нод
+python3 manage.py setup       # Interactive setup & automatic cryptographic secret generation
+python3 manage.py add-node    # Enroll a local/remote node (with GeoIP country auto-suggestion)
+python3 manage.py list-nodes  # Inspect configured nodes and live availability
+python3 manage.py test        # Run environment, database, and connectivity diagnostics
 ```
 
-### 4. Запуск служб
+### Start Services
 ```bash
 sudo systemctl restart vpn-bot vpn-webapp
 ```
 
 ---
 
-## 🖥️ Управление нодами и mTLS-агент
+## 🖥️ Dynamic Nodes & mTLS Agent
 
-Система поддерживает **до 20 локальных и удалённых нод** (`NODE_1`..`NODE_20`) в формате:
+Up to **20 nodes** (`NODE_1`..`NODE_20`) can be registered declaratively:
+
 ```dotenv
 NODE_1="⚡ Entry Node (Main)|local|22|root|amnezia-awg2|awg0"
 NODE_2="🛡️ Exit Node 2|198.51.100.20|2223|vpn_remote|amnezia-awg|awg0"
 ```
 
-### Вариант 1: Рекомендуемый — через mTLS Node-Agent
-1. Разверните `agent/node_agent.py` на удалённой ноде как systemd-сервис под непривилегированным пользователем с узким `sudoers` и личным CA/сертификатом.
-2. Укажите на управляющем сервере в `.env`:
+### Enabling Zero-Shell mTLS
+1. Deploy `agent/node_agent.py` on the target node as a dedicated systemd service running under an unprivileged user with a narrow `sudoers` policy and mTLS certificates.
+2. Configure controller credentials in `.env`:
    ```dotenv
    NODE_AGENT_CA=/path/to/certs/ca.crt
    NODE_AGENT_CERT=/path/to/certs/controller.crt
    NODE_AGENT_KEY=/path/to/certs/controller.key
    NODE_2_AGENT=https://198.51.100.20:9443
    ```
-3. Откройте порт `9443/tcp` в firewall только с IP управляющего сервера. После этого SSH-ключи с управляющего узла на удалённую ноду можно отозвать.
-
-### Вариант 2: Через SSH ControlMaster
-Перед добавлением удалённой ноды (`python3 manage.py add-node`) добавьте её отпечаток в `known_hosts`:
-```bash
-ssh-keyscan -p ПОРТ IP_СЕРВЕРА >> ~/.ssh/known_hosts
-```
+3. Restrict TCP port `9443` in your firewall to the controller's IP address, then revoke controller SSH access on the target node.
 
 ---
 
-## ⚙️ Конфигурация (.env)
+## ⚙️ Environment Configuration
 
-| Переменная | Обязательная | Описание |
+| Variable | Required | Description |
 | :--- | :---: | :--- |
-| `BOT_TOKEN` | **Да** | Токен Telegram-бота от [@BotFather](https://t.me/BotFather). |
-| `ADMIN_ID` | **Да** | Числовой Telegram ID главного администратора (узнать в [@userinfobot](https://t.me/userinfobot)). |
-| `ADMIN_IDS` | Нет | Несколько ID администраторов через запятую (`12345,67890`). |
-| `WEBHOOK_SECRET` | **Да** | Секретный токен проверки заголовка вебхука Telegram (`X-Telegram-Bot-Api-Secret-Token`). |
-| `ADMIN_API_KEY` | Рекоменд. | Ключ для входа в WebApp через браузер (`/api/auth/login`) и API-запросов. |
-| `BACKUP_ENCRYPTION_KEY` | Рекоменд. | Парольная фраза для GPG AES-256 шифрования бэкапов БД (при пустом значении отправка БД отключена). |
-| `WEBHOOK_URL` | Нет | Публичный HTTPS-адрес панели (домен или Cloudflare Tunnel) для кнопок WebApp и вебхука. |
-| `VPN_SUBNET` | Нет | Подсеть VPN-адресов клиентов (по умолчанию `10.8.0.0/16`). |
-| `GROUP_CHAT_ID` | Нет | ID закрытой группы Telegram для проверки подписки, иначе `0`. |
-| `NODE_1`..`NODE_20` | Нет | Ноды в формате `ИМЯ\|HOST\|PORT\|USER\|CONTAINER\|IFACE`. |
-| `NODE_1_AGENT`..`NODE_20_AGENT` | Нет | URL mTLS Node-Agent для соответствующей ноды (`https://IP:9443`). |
-| `NODE_AGENT_CA` / `CERT` / `KEY` | Нет | Пути к CA и клиентской паре сертификат/ключ для mTLS-агентов. |
-| `CF_VLESS_UUID` / `CF_VPN_URL_FILE` | Нет | UUID и путь к файлу URL быстрого туннеля для кнопки `Cloudflare VLESS` в боте. |
-| `PROJECT_NAME` / `DEVELOPER_*` | Нет | Бренд проекта (`KJZNNET`), имя и ссылка разработчика в интерфейсе. |
-| `PAYMENT_BANK` / `DETAILS` / `AMOUNT` | Нет | Банк, реквизиты и тариф по умолчанию (могут переопределяться в настройках WebApp). |
+| `BOT_TOKEN` | **Yes** | Telegram Bot API token from `@BotFather`. |
+| `ADMIN_ID` | **Yes** | Primary administrator numeric Telegram ID. |
+| `ADMIN_IDS` | No | Comma-separated list of authorized admin Telegram IDs. |
+| `WEBHOOK_SECRET` | **Yes** | Secret token validating `X-Telegram-Bot-Api-Secret-Token`. |
+| `ADMIN_API_KEY` | Recommended | API key for browser CRM login (`/api/auth/login`) and API calls. |
+| `BACKUP_ENCRYPTION_KEY` | Recommended | Passphrase for GPG AES-256 encrypted database backups. |
+| `WEBHOOK_URL` | No | Public HTTPS origin of the WebApp reverse proxy. |
+| `VPN_SUBNET` | No | Allowed VPN IPv4 subnet (default: `10.8.0.0/16`). |
+| `GROUP_CHAT_ID` | No | Optional Telegram group ID for membership enforcement (`0` to disable). |
+| `NODE_1`..`NODE_20` | No | Node definitions (`ALIAS\|HOST\|PORT\|USER\|CONTAINER\|IFACE`). |
+| `NODE_1_AGENT`..`NODE_20_AGENT` | No | mTLS Node-Agent URL (`https://IP:9443`) per node. |
+| `NODE_AGENT_CA` / `CERT` / `KEY` | No | Certificate authority and client TLS credentials for mTLS agents. |
+| `PROJECT_NAME` / `DEVELOPER_*` | No | Branding and attribution metadata displayed in the UI. |
 
 ---
 
-## 🌐 Настройка WebApp в Telegram
+## 🧪 Testing & CI
 
-1. **Опубликуйте локальный порт `127.0.0.1:8080` по HTTPS** (через свой домен с Nginx/Caddy или Cloudflare Tunnel):
-   ```bash
-   cloudflared tunnel --url http://127.0.0.1:8080
-   ```
-   Укажите полученный HTTPS-адрес в переменной `WEBHOOK_URL` в `.env`.
-2. **Подключите кнопку меню в [@BotFather](https://t.me/BotFather):**
-   * `/mybots` ➔ выберите бота ➔ **Bot Settings** ➔ **Menu Button** ➔ **Configure menu button**.
-   * Адрес WebApp: `https://ваш-домен` (для админов) или `https://ваш-домен/client` (для клиентского кабинета — кнопка `/start` для клиентов формирует ссылку автоматически).
-
----
-
-## 🔄 Обновление
+Run the security and CRM test suite locally or on the controller host:
 
 ```bash
-cd /opt/vpn_bot
-./update.sh
+BOT_TOKEN="123:dummy_bot_token" ADMIN_ID="1" ADMIN_API_KEY="ci_test_key_ci_test_key_ci_test_key" \
+  NODE_1="Node|local|22|root|amnezia-awg|awg0" .venv/bin/pytest -v
 ```
-Подробная техническая документация доступна в [docs/project_documentation.md](docs/project_documentation.md).
 
 ---
 
-## 📄 Лицензия
+## 📄 License
 
-Проект распространяется под лицензией [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE).
+Distributed under the [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE).

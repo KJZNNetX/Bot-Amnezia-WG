@@ -663,7 +663,10 @@ func (a *Agent) HandleVPNOp(payload map[string]any) (int, map[string]any) {
 		delete(a.dumpCache, container+":"+wgCmd)
 		a.dumpMu.Unlock()
 	case "quick_save":
-		res = a.runTimeout(10*time.Second, append(prefix, wgCmd+"-quick", "save", iface)...)
+		res = a.runTimeout(10*time.Second, append(prefix, wgCmd+"-quick", "save", "/opt/amnezia/awg/"+iface+".conf")...)
+		if res.ReturnCode != 0 {
+			res = a.runTimeout(10*time.Second, append(prefix, wgCmd+"-quick", "save", iface)...)
+		}
 		a.dumpMu.Lock()
 		delete(a.dumpCache, container+":"+wgCmd)
 		a.dumpMu.Unlock()

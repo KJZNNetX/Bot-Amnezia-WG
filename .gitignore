@@ -56,3 +56,9 @@ certs/
 *.csr
 *.srl
 *.gpg
+
+# Go binaries & local tooling
+/bin/
+/vpn-control
+/vpn-node-agent
+/graphify-out/

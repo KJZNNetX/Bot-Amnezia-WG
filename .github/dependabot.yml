@@ -1,7 +1,7 @@
 version: 2
 updates:
-  # Python зависимости (requirements.txt)
-  - package-ecosystem: "pip"
+  # Go modules (go.mod)
+  - package-ecosystem: "gomod"
     directory: "/"
     schedule:
       interval: "weekly"
@@ -11,12 +11,12 @@ updates:
     open-pull-requests-limit: 5
     labels:
       - "dependencies"
-      - "python"
+      - "go"
     commit-message:
       prefix: "chore(deps)"
       include: "scope"
     groups:
-      python-minor-and-patch:
+      go-minor-and-patch:
         applies-to: version-updates
         update-types:
           - "minor"

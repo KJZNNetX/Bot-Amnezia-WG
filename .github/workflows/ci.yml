@@ -12,86 +12,58 @@ permissions:
 
 jobs:
   lint:
-    name: Lint (ruff)
+    name: Lint & Vet (Go)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - name: Set up Go
+        uses: actions/setup-go@v5
         with:
-          python-version: "3.11"
-          cache: pip
+          go-version-file: go.mod
+          cache: true
 
-      - name: Install ruff
-        run: pip install ruff
-
-      - name: Run ruff check (errors only)
-        run: ruff check . --select F821,E9 --output-format=github
-
-      - name: Run ruff format (check only)
-        run: ruff format --check . || true
-
-  syntax:
-    name: Syntax & imports (py${{ matrix.python-version }})
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.10", "3.11", "3.12"]
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python-version }}
-          cache: pip
-
-      - name: Install dependencies
+      - name: Check gofmt
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          UNFORMATTED=$(gofmt -s -l cmd internal webapp)
+          if [ -n "$UNFORMATTED" ]; then
+            echo "Unformatted files:"
+            echo "$UNFORMATTED"
+            exit 1
+          fi
 
-      - name: Compile all .py files
-        run: python -m compileall -q .
+      - name: Run go vet
+        run: go vet ./...
 
-      - name: Import smoke test
+      - name: Run staticcheck
+        run: |
+          go install honnef.co/go/tools/cmd/staticcheck@latest
+          $(go env GOPATH)/bin/staticcheck ./...
+
+  test-and-build:
+    name: Test (-race) & Static Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run unit & security tests with race detector
         env:
           BOT_TOKEN: "123:dummy_bot_token"
           ADMIN_ID: "1"
           ADMIN_API_KEY: "ci_test_key_ci_test_key_ci_test_key"
-          NODE_1: "Node|local|22|root|amnezia-awg|awg0"
+          WEBHOOK_SECRET: "ci_webhook_secret_token"
+          NODE_1: "Primary Node|local|22|root|amnezia-awg|awg0"
+        run: go test -v -race ./...
+
+      - name: Build static CGO_ENABLED=0 binaries
         run: |
-          python -c "import webapp.main; print('Import OK')"
-
-      - name: Run pytest security suite
-        env:
-          BOT_TOKEN: "123:dummy_bot_token"
-          ADMIN_ID: "1"
-          ADMIN_API_KEY: "ci_test_key_ci_test_key_ci_test_key"
-          NODE_1: "Node|local|22|root|amnezia-awg|awg0"
-        run: |
-          pip install pytest httpx
-          pytest -v
-
-  security:
-    name: Security scan (bandit + pip-audit)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-          cache: pip
-
-      - name: Install tools
-        run: pip install bandit pip-audit
-
-      - name: Bandit (SAST - High only)
-        run: bandit -r . -x ./tests,./.venv -lll
-
-      - name: pip-audit (vulnerabilities)
-        run: pip-audit -r requirements.txt || true
+          mkdir -p bin
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o bin/vpn-control ./cmd/vpn-control
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o bin/vpn-node-agent ./cmd/vpn-node-agent
+          ./bin/vpn-control version

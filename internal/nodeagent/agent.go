@@ -164,15 +164,15 @@ type dumpCacheEntry struct {
 
 // Agent implements the HTTP handlers and system collectors for vpn-node-agent.
 type Agent struct {
-	cfg       Config
+	cfg        Config
 	cpuMu      sync.Mutex
 	hasCPU     bool
 	prevTot    uint64
 	prevIdl    uint64
 	lastCPUPct float64
 	lastCPUTS  time.Time
-	dumpMu    sync.Mutex
-	dumpCache map[string]dumpCacheEntry
+	dumpMu     sync.Mutex
+	dumpCache  map[string]dumpCacheEntry
 }
 
 // New creates a new Agent instance.

@@ -307,7 +307,8 @@ func (e *Engine) runVPNCmdViaAgent(node *config.NodeSpec, cmdList []string, time
 		payload = map[string]any{"op": "remove_peer", "container": container, "wg_cmd": cmdList[0], "iface": cmdList[2], "pubkey": cmdList[4]}
 	case len(cmdList) == 3 && (cmdList[0] == "awg-quick" || cmdList[0] == "wg-quick") && cmdList[1] == "save":
 		wg := strings.Split(cmdList[0], "-")[0]
-		payload = map[string]any{"op": "quick_save", "container": container, "wg_cmd": wg, "iface": cmdList[2]}
+		ifaceName := strings.TrimSuffix(filepath.Base(cmdList[2]), ".conf")
+		payload = map[string]any{"op": "quick_save", "container": container, "wg_cmd": wg, "iface": ifaceName}
 	case len(cmdList) == 5 && cmdList[0] == "tc" && cmdList[1] == "qdisc" && cmdList[2] == "show" && cmdList[3] == "dev":
 		payload = map[string]any{"op": "tc_qdisc_show", "container": container, "iface": cmdList[4]}
 	default:

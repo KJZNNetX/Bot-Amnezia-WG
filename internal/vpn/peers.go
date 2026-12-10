@@ -269,7 +269,9 @@ func (e *Engine) DeletePeer(ip, serverAlias string) bool {
 		}
 		if pubKey != "" {
 			e.RunVPNCmd(t, []string{wg, "set", iface, "peer", pubKey, "remove"}, 10*time.Second)
-			e.RunVPNCmd(t, []string{wg + "-quick", "save", iface}, 10*time.Second)
+			if saveRes := e.RunVPNCmd(t, []string{wg + "-quick", "save", "/opt/amnezia/awg/" + iface + ".conf"}, 10*time.Second); saveRes == nil || saveRes.ReturnCode != 0 {
+				e.RunVPNCmd(t, []string{wg + "-quick", "save", iface}, 10*time.Second)
+			}
 			deletedAny = true
 		}
 	}

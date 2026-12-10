@@ -84,10 +84,12 @@ type Engine struct {
 		expires time.Time
 	}
 
-	cpuMu   sync.Mutex
-	hasCPU  bool
-	prevTot uint64
-	prevIdl uint64
+	cpuMu      sync.Mutex
+	hasCPU     bool
+	prevTot    uint64
+	prevIdl    uint64
+	lastCPUPct float64
+	lastCPUTS  time.Time
 
 	monMu      sync.Mutex
 	monCache   map[string]map[string]any

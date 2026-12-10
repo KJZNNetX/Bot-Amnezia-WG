@@ -3,3 +3,5 @@
 *.ico binary
 *.jpg binary
 *.db binary
+webapp/static/chart.js linguist-vendored
+docs/** linguist-documentation

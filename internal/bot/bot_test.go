@@ -48,14 +48,25 @@ func setupBotTest(t *testing.T) (*Router, *db.Store, *config.Config, *[]tgapi.Se
 
 func TestBotVersionDeveloperInfoAndPureGoPNGChart(t *testing.T) {
 	rt, _, cfg, _ := setupBotTest(t)
-	if cfg.Version != "1.1.0" {
-		t.Fatalf("version = %q, want 1.1.0", cfg.Version)
+	if cfg.Version != config.BotVersion {
+		t.Fatalf("version = %q, want %q", cfg.Version, config.BotVersion)
 	}
 	about := rt.AboutText()
-	for _, want := range []string{"v1.1.0", cfg.DeveloperName, cfg.DeveloperURL, "AGPL-3.0"} {
+	for _, want := range []string{"v" + config.BotVersion, cfg.DeveloperName, cfg.DeveloperURL, "AGPL-3.0"} {
 		if !strings.Contains(about, want) {
 			t.Errorf("AboutText missing %q: %s", want, about)
 		}
+	}
+
+	t.Setenv("WEBHOOK_URL", "https://panel.example.com")
+	menu := rt.clientInlineMenu()
+	if len(menu.InlineKeyboard) != 1 || len(menu.InlineKeyboard[0]) != 1 || menu.InlineKeyboard[0][0].WebApp == nil {
+		t.Fatalf("expected single WebApp button when WEBHOOK_URL set, got %+v", menu.InlineKeyboard)
+	}
+	t.Setenv("WEBHOOK_URL", "")
+	fallback := rt.clientInlineMenu()
+	if len(fallback.InlineKeyboard) != 1 || fallback.InlineKeyboard[0][0].CallbackData != "client_support" {
+		t.Fatalf("expected single support fallback button when WEBHOOK_URL empty, got %+v", fallback.InlineKeyboard)
 	}
 
 	now := time.Now().Unix()
@@ -126,17 +137,30 @@ func TestClientBotRenameIDORBlocked(t *testing.T) {
 		},
 	})
 
-	alertShown := false
-	askedNewName := false
+	// 1. Legacy inline callback must not enter rename step
+	if _, hasStep := rt.popStep(attackerID); hasStep {
+		t.Fatal("legacy client_rename_do callback must not arm rename step")
+	}
+
+	// 2. Direct rename step attempt against another user's IP must be blocked
+	*sent = nil
+	rt.setStep(attackerID, "rename", ownerIP)
+	rt.HandleUpdate(tgapi.Update{
+		UpdateID: 2,
+		Message: &tgapi.Message{
+			MessageID: 2,
+			Chat:      tgapi.Chat{ID: attackerID, Type: "private"},
+			From:      &tgapi.User{ID: attackerID, Username: "attacker", FirstName: "Atk"},
+			Text:      "HackedName",
+		},
+	})
+	blocked := false
 	for _, rec := range *sent {
-		if rec.Method == "answerCallbackQuery" && rec.Markup == true {
-			alertShown = true
-		}
-		if rec.Method == "sendMessage" {
-			askedNewName = true
+		if rec.Method == "sendMessage" && strings.Contains(rec.Text, "Ошибка доступа") {
+			blocked = true
 		}
 	}
-	if askedNewName || !alertShown {
-		t.Fatalf("IDOR was not blocked properly: asked=%v alert=%v sent=%+v", askedNewName, alertShown, *sent)
+	if !blocked {
+		t.Fatalf("IDOR rename step was not blocked: sent=%+v", *sent)
 	}
 }

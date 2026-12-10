@@ -10,7 +10,8 @@ import (
 	"strings"
 )
 
-const BotVersion = "1.1.0"
+// BotVersion is the default application version and can be overridden at build time via -ldflags.
+var BotVersion = "2.1.0"
 
 // NodeSpec describes one managed VPN container/server node.
 type NodeSpec struct {

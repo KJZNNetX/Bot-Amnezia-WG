@@ -278,7 +278,7 @@
         </div>
 
         <div style="text-align:center; font-size:12px; color:var(--text-muted); padding:10px 4px 4px;">
-            KJZNNETx VPN · <code>v1.1.0</code> · Разработчик:
+            KJZNNETx VPN · <code id="client-app-version">v2.1.0</code> · Разработчик:
             <a href="https://github.com/KJZNNetX/Bot-Amnezia-WG" target="_blank" rel="noopener noreferrer" style="color:var(--accent); text-decoration:none; font-weight:600;">KJZNNetX</a>
         </div>
     </div>
@@ -411,6 +411,10 @@
 
         function renderProfile(data) {
             document.getElementById('brand-title').textContent = data.project_name || 'Личный кабинет';
+            if (data.version) {
+                const vEl = document.getElementById('client-app-version');
+                if (vEl) vEl.textContent = 'v' + data.version;
+            }
             document.getElementById('user-subtitle').textContent = `${data.user.name} (${data.user.username})`;
 
             const pay = data.payment || {};

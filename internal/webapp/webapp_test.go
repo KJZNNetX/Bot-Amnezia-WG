@@ -461,3 +461,55 @@ func TestClientMiniAppIDORReceiptMagicBytesAndCRMTickets(t *testing.T) {
 		t.Fatal("ApplyLimit must reject dangerous interface name")
 	}
 }
+
+func TestHealthGzipAndSSEEvents(t *testing.T) {
+	env := newTestEnv(t)
+
+	// 1. /health without auth
+	resH, err := http.Get(env.ts.URL + "/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resH.Body.Close()
+	if resH.StatusCode != 200 {
+		t.Fatalf("/health status = %d", resH.StatusCode)
+	}
+
+	// 1b. Gzip compression on index.html
+	reqGZ, _ := http.NewRequest(http.MethodGet, env.ts.URL+"/", nil)
+	reqGZ.Header.Set("Accept-Encoding", "gzip")
+	resGZ, err := (&http.Client{Transport: &http.Transport{DisableCompression: true}}).Do(reqGZ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resGZ.Body.Close()
+	if resGZ.StatusCode != 200 || resGZ.Header.Get("Content-Encoding") != "gzip" {
+		t.Fatalf("expected 200 gzip on /, got status=%d encoding=%q", resGZ.StatusCode, resGZ.Header.Get("Content-Encoding"))
+	}
+
+	// 2. /api/events requires auth
+	rUnauth, _ := http.Get(env.ts.URL + "/api/events")
+	if rUnauth.StatusCode != 401 {
+		t.Fatalf("/api/events without auth status = %d, want 401", rUnauth.StatusCode)
+	}
+	_ = rUnauth.Body.Close()
+
+	// 3. /api/events streams initial snapshot event with X-API-Key
+	reqSSE, _ := http.NewRequest(http.MethodGet, env.ts.URL+"/api/events", nil)
+	reqSSE.Header.Set("X-API-Key", env.cfg.AdminAPIKey)
+	resSSE, err := http.DefaultClient.Do(reqSSE)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resSSE.Body.Close()
+	if resSSE.StatusCode != 200 || !strings.HasPrefix(resSSE.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("unexpected SSE response: status=%d ct=%q", resSSE.StatusCode, resSSE.Header.Get("Content-Type"))
+	}
+	buf := make([]byte, 512)
+	n, _ := resSSE.Body.Read(buf)
+	chunk := string(buf[:n])
+	if !strings.Contains(chunk, "event: snapshot") || !strings.Contains(chunk, `"online_users"`) {
+		t.Fatalf("unexpected SSE chunk: %q", chunk)
+	}
+	env.srv.CloseSSE()
+}

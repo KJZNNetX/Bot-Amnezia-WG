@@ -51,6 +51,7 @@ type RateLimiter struct {
 	authFailures map[string][]float64
 	authBlocked  map[string]float64
 	apiRequests  map[string][]float64
+	lastPrune    float64
 }
 
 func NewRateLimiter() *RateLimiter {
@@ -58,6 +59,30 @@ func NewRateLimiter() *RateLimiter {
 		authFailures: make(map[string][]float64),
 		authBlocked:  make(map[string]float64),
 		apiRequests:  make(map[string][]float64),
+		lastPrune:    float64(time.Now().UnixNano()) / 1e9,
+	}
+}
+
+// pruneLocked removes expired IP entries at most once every 5 minutes to bound memory under long uptime.
+func (rl *RateLimiter) pruneLocked(now float64) {
+	if now-rl.lastPrune < 300 {
+		return
+	}
+	rl.lastPrune = now
+	for ip, until := range rl.authBlocked {
+		if now >= until {
+			delete(rl.authBlocked, ip)
+		}
+	}
+	for ip, q := range rl.authFailures {
+		if len(q) == 0 || now-q[len(q)-1] > authWindowSec {
+			delete(rl.authFailures, ip)
+		}
+	}
+	for ip, q := range rl.apiRequests {
+		if len(q) == 0 || now-q[len(q)-1] > apiWindowSec {
+			delete(rl.apiRequests, ip)
+		}
 	}
 }
 
@@ -85,6 +110,7 @@ func (rl *RateLimiter) RecordAuthFailure(ip string) bool {
 	now := float64(time.Now().UnixNano()) / 1e9
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
+	rl.pruneLocked(now)
 	q := rl.authFailures[ip]
 	var kept []float64
 	for _, ts := range q {
@@ -113,6 +139,7 @@ func (rl *RateLimiter) CheckAPIRateLimit(ip string) bool {
 	now := float64(time.Now().UnixNano()) / 1e9
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
+	rl.pruneLocked(now)
 	q := rl.apiRequests[ip]
 	var kept []float64
 	for _, ts := range q {

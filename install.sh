@@ -34,26 +34,47 @@ else
     echo -e "${GREEN}✓ Docker уже установлен${NC}"
 fi
 
-echo -e "\n${BLUE}🐹 [2/5] Проверка Go и сборка статических бинарников...${NC}"
-export PATH="/usr/local/go/bin:$HOME/.local/go/bin:$PATH"
-if ! command -v go &> /dev/null; then
-    GO_JSON="$(curl -fsSL 'https://go.dev/dl/?mode=json')"
-    GO_VER="$(printf '%s' "$GO_JSON" | grep -oE '"version": *"go[0-9.]+"' | head -n1 | cut -d'"' -f4)"
-    ARCH="$(dpkg --print-architecture)"
-    echo -e "${YELLOW}⬇️ Устанавливаем ${GO_VER} (${ARCH})...${NC}"
-    curl -fsSL "https://go.dev/dl/${GO_VER}.linux-${ARCH}.tar.gz" -o /tmp/go.tar.gz
-    sudo rm -rf /usr/local/go
-    sudo tar -C /usr/local -xzf /tmp/go.tar.gz
-    rm -f /tmp/go.tar.gz
-    export PATH="/usr/local/go/bin:$PATH"
+echo -e "\n${BLUE}🐹 [2/5] Получение статических бинарников (GitHub Release или локальная сборка)...${NC}"
+mkdir -p "$SCRIPT_DIR/bin"
+ARCH="$(dpkg --print-architecture)"
+case "$ARCH" in
+    amd64|arm64) ;;
+    *) ARCH="amd64" ;;
+esac
+
+DOWNLOADED=0
+REL_BASE="https://github.com/KJZNNetX/Bot-Amnezia-WG/releases/latest/download"
+if curl -fsSL "${REL_BASE}/SHA256SUMS" -o /tmp/vpn_sha256sums 2>/dev/null \
+   && curl -fsSL "${REL_BASE}/vpn-control-linux-${ARCH}" -o "/tmp/vpn-control-linux-${ARCH}" 2>/dev/null \
+   && curl -fsSL "${REL_BASE}/vpn-node-agent-linux-${ARCH}" -o "/tmp/vpn-node-agent-linux-${ARCH}" 2>/dev/null; then
+    if (cd /tmp && grep -E "linux-${ARCH}$" /tmp/vpn_sha256sums | sha256sum -c - >/dev/null 2>&1); then
+        mv -f "/tmp/vpn-control-linux-${ARCH}" "$SCRIPT_DIR/bin/vpn-control"
+        mv -f "/tmp/vpn-node-agent-linux-${ARCH}" "$SCRIPT_DIR/bin/vpn-node-agent"
+        chmod 755 "$SCRIPT_DIR/bin/vpn-control" "$SCRIPT_DIR/bin/vpn-node-agent"
+        DOWNLOADED=1
+        echo -e "${GREEN}✓ Готовые бинарники скачаны из GitHub Releases и проверены по SHA-256${NC}"
+    fi
+    rm -f /tmp/vpn_sha256sums "/tmp/vpn-control-linux-${ARCH}" "/tmp/vpn-node-agent-linux-${ARCH}"
 fi
 
-mkdir -p "$SCRIPT_DIR/bin"
-cd "$SCRIPT_DIR"
-CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$SCRIPT_DIR/bin/vpn-control" ./cmd/vpn-control
-CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$SCRIPT_DIR/bin/vpn-node-agent" ./cmd/vpn-node-agent
-chmod 755 "$SCRIPT_DIR/bin/vpn-control" "$SCRIPT_DIR/bin/vpn-node-agent"
-echo -e "${GREEN}✓ Статические бинарники bin/vpn-control и bin/vpn-node-agent собраны${NC}"
+if [ "$DOWNLOADED" -eq 0 ]; then
+    export PATH="/usr/local/go/bin:$HOME/.local/go/bin:$PATH"
+    if ! command -v go &> /dev/null; then
+        GO_JSON="$(curl -fsSL 'https://go.dev/dl/?mode=json')"
+        GO_VER="$(printf '%s' "$GO_JSON" | grep -oE '"version": *"go[0-9.]+"' | head -n1 | cut -d'"' -f4)"
+        echo -e "${YELLOW}⬇️ Устанавливаем ${GO_VER} (${ARCH})...${NC}"
+        curl -fsSL "https://go.dev/dl/${GO_VER}.linux-${ARCH}.tar.gz" -o /tmp/go.tar.gz
+        sudo rm -rf /usr/local/go
+        sudo tar -C /usr/local -xzf /tmp/go.tar.gz
+        rm -f /tmp/go.tar.gz
+        export PATH="/usr/local/go/bin:$PATH"
+    fi
+    cd "$SCRIPT_DIR"
+    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$SCRIPT_DIR/bin/vpn-control" ./cmd/vpn-control
+    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$SCRIPT_DIR/bin/vpn-node-agent" ./cmd/vpn-node-agent
+    chmod 755 "$SCRIPT_DIR/bin/vpn-control" "$SCRIPT_DIR/bin/vpn-node-agent"
+    echo -e "${GREEN}✓ Статические бинарники bin/vpn-control и bin/vpn-node-agent собраны локально${NC}"
+fi
 
 echo -e "\n${BLUE}⚙️ [3/5] Подготовка директорий и конфигурации...${NC}"
 mkdir -p "$SCRIPT_DIR/data/configs"
@@ -75,32 +96,12 @@ else
     echo -e "${BLUE}💡 Для управления серверами используйте:${NC} ./bin/vpn-control add-node"
 fi
 
-echo -e "\n${BLUE}🔧 [4/5] Настройка системных служб Systemd...${NC}"
-
-sudo bash -c "cat <<EOF > /etc/systemd/system/vpn-bot.service
-[Unit]
-Description=KJZNNETx VPN Background Scheduler & Monitor (Go)
-After=network.target docker.service
-
-[Service]
-Type=simple
-User=$CURRENT_USER
-WorkingDirectory=$SCRIPT_DIR
-ExecStart=$SCRIPT_DIR/bin/vpn-control bot
-Restart=always
-RestartSec=5
-MemoryMax=256M
-NoNewPrivileges=true
-ProtectSystem=full
-
-[Install]
-WantedBy=multi-user.target
-EOF"
+echo -e "\n${BLUE}🔧 [4/5] Настройка единой системной службы Systemd (vpn-webapp)...${NC}"
 
 sudo bash -c "cat <<EOF > /etc/systemd/system/vpn-webapp.service
 [Unit]
-Description=KJZNNETx VPN Control Plane & WebApp (Go)
-After=network.target
+Description=KJZNNETx VPN Control Plane, WebApp & Bot (Go)
+After=network.target docker.service
 
 [Service]
 Type=simple
@@ -118,16 +119,18 @@ WantedBy=multi-user.target
 EOF"
 
 sudo systemctl daemon-reload
-sudo systemctl enable vpn-bot vpn-webapp
+sudo systemctl enable vpn-webapp
+if systemctl is-enabled vpn-bot >/dev/null 2>&1; then
+    sudo systemctl disable --now vpn-bot || true
+fi
 
-echo -e "${GREEN}✓ Службы vpn-bot и vpn-webapp зарегистрированы и включены в автозагрузку${NC}"
+echo -e "${GREEN}✓ Единая служба vpn-webapp (WebApp + Bot + Scheduler + Webhook Monitor) настроена${NC}"
 
 echo -e "\n${BLUE}🏁 [5/5] Завершение установки...${NC}"
 echo -e "${GREEN}=====================================================${NC}"
 echo -e "${GREEN}  🎉 Установка успешно завершена!                   ${NC}"
 echo -e "${GREEN}=====================================================${NC}"
-echo -e "Чтобы запустить сервисы прямо сейчас, выполните:"
-echo -e "${YELLOW}  sudo systemctl restart vpn-webapp vpn-bot${NC}"
+echo -e "Чтобы запустить сервис прямо сейчас, выполните:"
+echo -e "${YELLOW}  sudo systemctl restart vpn-webapp${NC}"
 echo -e "Для просмотра логов:"
 echo -e "${YELLOW}  journalctl -u vpn-webapp -f${NC}"
-echo -e "${YELLOW}  journalctl -u vpn-bot -f${NC}"

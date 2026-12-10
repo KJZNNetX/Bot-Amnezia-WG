@@ -2,10 +2,12 @@ package webapp
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/sha1"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"mime"
 	"net/http"
@@ -45,6 +47,9 @@ type Server struct {
 
 	cooldownMu sync.Mutex
 	cooldownTS map[string]time.Time
+	activeSSE  int32
+	shutdownCh chan struct{}
+	closeOnce  sync.Once
 }
 
 func NewServer(cfg *config.Config, store *db.Store, eng *vpn.Engine, bot *tgapi.Client) *Server {
@@ -57,7 +62,15 @@ func NewServer(cfg *config.Config, store *db.Store, eng *vpn.Engine, bot *tgapi.
 		Limiter:    NewRateLimiter(),
 		StaticDir:  staticDir,
 		cooldownTS: make(map[string]time.Time),
+		shutdownCh: make(chan struct{}),
 	}
+}
+
+// CloseSSE gracefully closes any active SSE streams during server shutdown.
+func (s *Server) CloseSSE() {
+	s.closeOnce.Do(func() {
+		close(s.shutdownCh)
+	})
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -112,6 +125,76 @@ func (s *Server) applyCORS(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
+var gzipWriterPool = sync.Pool{
+	New: func() any {
+		w, _ := gzip.NewWriterLevel(io.Discard, gzip.DefaultCompression)
+		return w
+	},
+}
+
+type gzipResponseWriter struct {
+	http.ResponseWriter
+	gz          *gzip.Writer
+	wroteHeader bool
+	compressing bool
+}
+
+func (g *gzipResponseWriter) Unwrap() http.ResponseWriter {
+	return g.ResponseWriter
+}
+
+func (g *gzipResponseWriter) Flush() {
+	if g.compressing && g.gz != nil {
+		_ = g.gz.Flush()
+	}
+	if f, ok := g.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (g *gzipResponseWriter) WriteHeader(code int) {
+	if g.wroteHeader {
+		return
+	}
+	g.wroteHeader = true
+	ct := strings.ToLower(g.Header().Get("Content-Type"))
+	isCompressible := ct == "" ||
+		strings.HasPrefix(ct, "text/") ||
+		strings.Contains(ct, "application/json") ||
+		strings.Contains(ct, "javascript") ||
+		strings.Contains(ct, "image/svg+xml")
+	if code == http.StatusNoContent || code == http.StatusNotModified || g.Header().Get("Content-Encoding") != "" || !isCompressible {
+		g.ResponseWriter.WriteHeader(code)
+		return
+	}
+	g.compressing = true
+	g.Header().Del("Content-Length")
+	g.Header().Set("Content-Encoding", "gzip")
+	g.Header().Add("Vary", "Accept-Encoding")
+	g.gz = gzipWriterPool.Get().(*gzip.Writer)
+	g.gz.Reset(g.ResponseWriter)
+	g.ResponseWriter.WriteHeader(code)
+}
+
+func (g *gzipResponseWriter) Write(p []byte) (int, error) {
+	if !g.wroteHeader {
+		g.WriteHeader(http.StatusOK)
+	}
+	if g.compressing && g.gz != nil {
+		return g.gz.Write(p)
+	}
+	return g.ResponseWriter.Write(p)
+}
+
+func (g *gzipResponseWriter) Close() {
+	if g.compressing && g.gz != nil {
+		_ = g.gz.Close()
+		g.gz.Reset(io.Discard)
+		gzipWriterPool.Put(g.gz)
+		g.gz = nil
+	}
+}
+
 // ServeHTTP intercepts raw paths before http.ServeMux path-cleaning redirects so path traversal is strictly neutralized.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	applySecurityHeaders(w, r)
@@ -126,6 +209,21 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	decodedPath, err := url.PathUnescape(rawPath)
 	if err != nil {
 		decodedPath = r.URL.Path
+	}
+
+	if decodedPath == "/health" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		writeJSON(w, 200, map[string]any{"ok": true, "version": s.Cfg.Version})
+		return
+	}
+
+	// Enable gzip compression for non-SSE, non-binary endpoints when client supports it.
+	if r.Method != http.MethodHead &&
+		decodedPath != "/api/events" &&
+		!strings.HasPrefix(decodedPath, "/api/export/backup") &&
+		strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		gzw := &gzipResponseWriter{ResponseWriter: w}
+		defer gzw.Close()
+		w = gzw
 	}
 
 	if strings.HasPrefix(decodedPath, "/api/") || decodedPath == "/api" {

@@ -1,262 +1,79 @@
-# Документация проекта KJZNNETx VPN (Bot + WebApp)
+# Техническая документация KJZNNETx VPN Control Plane (v2.1.0 — Pure Go)
 
-Этот документ описывает архитектуру, технические детали, местоположение файлов и полный функционал системы управления VPN-пользователями.
+## 1. Архитектура системы
 
-## 1. Инфраструктура и Хостинг
+Платформа состоит из двух статически скомпилированных Go-бинарников (`CGO_ENABLED=0`) без внешних рантайм-зависимостей:
 
-Система развернута на двух VPS-нодах: **SE1 (Primary / Bot + WebApp + Exit)** и **RU (Bridge / Entry VPN Node)**.
-> Детальная карта ваших серверов, портов, контейнеров и правил харденинга должна храниться локально в закрытом файле (например, `docs/private/servers_infrastructure.md`, исключённом из Git).
-
-*   **Директория проекта (управляющий узел):** `/opt/vpn_bot/` (или домашняя директория сервисного пользователя)
-*   **Конфигурация:** секреты (`BOT_TOKEN`, `ADMIN_ID`/`ADMIN_IDS`, `WEBHOOK_SECRET`, `ADMIN_API_KEY`, `BACKUP_ENCRYPTION_KEY`, `CF_VLESS_UUID`, `NODE_1`, `NODE_2`) хранятся в `.env` (`0600`).
-
-> ⚠️ IP-адреса серверов и приватные ключи не публикуются в документации из соображений безопасности.
-
-### Системные сервисы (systemd)
-На **SE1**:
-1.  `vpn-bot.service` — Telegram-бот (`bot.py`, webhook/polling, клиентское меню, inline-админка).
-2.  `vpn-webapp.service` — FastAPI бэкенд для Admin CRM и Client Mini App `/client` (`uvicorn` на `127.0.0.1:8080`, планировщик `tasks.py`).
-3.  `cloudflared.service` — Cloudflare Quick Tunnel для WebApp + скрипт автообновления `WEBHOOK_URL` (`root:root`).
-4.  `cloudflared-vpn.service` — Cloudflare Quick Tunnel для VLESS-WS VPN (`127.0.0.1:2082`) + автообновление URL (`root:root`).
-5.  `haproxy.service`, `nginx.service` (`127.0.0.1:8880` decoy + `/sub/` + приватный прокси-путь), `dnsmasq.service`, `fail2ban.service`, `docker.service`.
-6.  *Отключено в целях безопасности:* `cloudflared-3xui.service` (прямой туннель в админку 3X-UI) остановлен и отключён; легаси-юнит `cloudflared-tunnel.service` удалён.
-
-На **RU**:
-1.  `awg-monitor.service` — скрипт мониторинга (`chmod 700`), отслеживание клиентов и PID Xray.
-2.  `dnsmasq.service` (`10.8.1.0:53`), `fail2ban.service`, `docker.service` (`amnezia-awg2`, `xray`), `unattended-upgrades.service`.
-
-### Безопасность хостов (аудит 2026-12-03)
-*   SSH на нестандартных портах (`<SSH_PORT>`), вход только по `ssh-ed25519` ключам (`PasswordAuthentication no` в конфигах `sshd_config.d`), `PermitRootLogin no`, `X11Forwarding no`, `AllowAgentForwarding no`, `LogLevel VERBOSE`, `MaxAuthTries 3`.
-*   UFW (`DROP` по умолчанию) + очистка обходных правил в `/etc/iptables/rules.v4`: порт панели 3X-UI (`<XUI_PORT>/tcp`) закрыт извне полностью, доступ осуществляется только через SSH-туннель (`ssh -L <XUI_PORT>:127.0.0.1:<XUI_PORT> ...`) или локальный Nginx.
-*   Ядро и ОС (`Lynis` index: **SE1 = 64**, **RU = 65**): отключены core dumps (`* hard core 0`, `fs.suid_dumpable = 0`), ограничены `kptr_restrict = 2` и `dmesg_restrict = 1`, отключены модули `dccp/sctp/rds/tipc`.
-*   Fail2Ban (`/etc/fail2ban/jail.local`, `/etc/fail2ban/jail.d/custom-ssh.conf` с правами `root:root 644`).
+1. **`bin/vpn-control` (`cmd/vpn-control`)** — единый управляющий контроллер:
+   - `vpn-control serve`: HTTP-сервер Admin CRM (`/`) и Client Mini App (`/client`) на `127.0.0.1:8080` со вшитой статикой (`//go:embed`), Gzip-сжатием, `GET /health`, SSE-потоком `/api/events`, приёмом Telegram Webhook (`/webhook/telegram`), планировщиком задач (метрики, биллинг, GPG-бэкапы) и чистым Go-рендерером 24ч PNG-графиков (`internal/charts`).
+   - `vpn-control bot`: легковесный мониторинг самовосстановления вебхука Telegram (или режим long-polling при отсутствии `WEBHOOK_URL`).
+   - `vpn-control set-webhook [URL]`: регистрация актуального HTTPS-вебхука в Telegram (используется из хуков туннеля, например `cf_url_updater.sh`).
+   - `vpn-control setup | add-node | list-nodes | test | pki | version`: CLI-инструменты настройки, диагностики и управления mTLS PKI.
+2. **`bin/vpn-node-agent` (`cmd/vpn-node-agent`)** — изолированный Zero-Shell mTLS-демон (`:9443`) для удалённых VPN-нод.
 
 ---
 
-## 2. Структура файлов
+## 2. Структура репозитория
 
-Все файлы проекта находятся в рабочей директории бота (например, `/opt/vpn_bot/`). Виртуальное окружение Python находится в `.venv/`.
-
-### Бэкенд и База Данных (Корень проекта)
-*   `bot.py` — Точка входа для Telegram-бота (инициализация `telebot`, graceful shutdown, single-instance lock, экспоненциальный backoff).
-*   `config.py` — Конфигурационный файл (dataclass Config + dotenv + RotatingFileHandler).
-*   `database.py` — Модуль для работы с SQLite (WAL mode, контекстный менеджер, миграции, CRUD, whitelist полей для защиты от SQL-инъекций).
-*   `data/vpn_bot.db` — БД SQLite (WAL mode, busy_timeout=30000).
-*   `data/bot.log` — Лог-файл (RotatingFileHandler, 5MB × 3 файла).
-*   `data/metrics.csv` — Метрики для графиков.
-*   `vpn_engine.py` — Интеграция с VPN-серверами (SSH ControlMaster, docker exec, tc/htb QoS, ThreadPoolExecutor, кэш 30с).
-*   `tasks.py` — Планировщик (сохранение виджетов, авто-карцер, утренние дайджесты, сбор метрик).
-*   `requirements.txt` — Зависимости Python.
-
-### Обработчики Telegram-бота (`handlers/`)
-*   `handlers/admin.py` — Текстовая панель администратора (`/start`, `/search`, серверы, бэкапы, журнал).
-*   `handlers/client.py` — Клиентская часть (личный кабинет, тикеты, генерация ключей).
-*   `handlers/decorators.py` — Декораторы проверки прав (`@admin_only`, `@group_member_only`, `@rate_limit`).
-
-### Telegram Mini App (`webapp/`)
-Полноценная CRM для администратора.
-*   `webapp/main.py` — Асинхронный сервер на FastAPI (API, валидация initData, aiogram для рассылки, rate-limit на опасные действия).
-*   `webapp/static/index.html` — SPA-интерфейс (HTML + Vanilla JS).
-*   `webapp/static/index.css` — Стилизация (Glassmorphism, градиенты, тёмная тема).
-*   `webapp/static/chart.js` — Библиотека графиков.
-
-### Служебные директории
-*   `data/` — БД, логи, метрики, PID-файл.
-*   `backups/` — Автоматические ежедневные бэкапы БД (cron, хранение 30 дней).
-*   `legacy/` — Архив старых/тестовых файлов (не используется в production).
-*   `.venv/` — Виртуальное окружение Python.
-
----
-
-## 3. Схема базы данных
-
-### users
-| Поле | Тип | По умолчанию | PK |
-|------|------|-------------|-----|
-| ip_address | TEXT | - | ✅ |
-| alias | TEXT | 'Новый пользователь' | - |
-| protocol | TEXT | - | - |
-| created_at | TIMESTAMP | CURRENT_TIMESTAMP | - |
-| speed_limit | TEXT | 'max' | - |
-| tg_user_id | INTEGER | NULL | - |
-| paid_until | TEXT | NULL | - |
-| client_alias | TEXT | NULL | - |
-
-### audit_log
-| Поле | Тип | По умолчанию | PK |
-|------|------|-------------|-----|
-| id | INTEGER | AUTO | ✅ |
-| timestamp | TEXT | - | - |
-| action | TEXT | - | - |
-| target_ip | TEXT | - | - |
-| details | TEXT | - | - |
-| admin_id | INTEGER | - | - |
-
-### tickets
-| Поле | Тип | По умолчанию | PK |
-|------|------|-------------|-----|
-| id | INTEGER | AUTO | ✅ |
-| tg_user_id | INTEGER | - | - |
-| alias | TEXT | - | - |
-| messages | TEXT (JSON) | - | - |
-| status | TEXT | 'open' | - |
-| created_at | TEXT | - | - |
-
-### server_stats
-| Поле | Тип | По умолчанию | PK |
-|------|------|-------------|-----|
-| id | INTEGER | AUTO | ✅ |
-| timestamp | INTEGER | - | - |
-| server_name | TEXT | - | - |
-| cpu | REAL | - | - |
-| ram | REAL | - | - |
-| rx_speed | REAL | - | - |
-| tx_speed | REAL | - | - |
-
-### settings
-| Поле | Тип | По умолчанию | PK |
-|------|------|-------------|-----|
-| key | TEXT | - | ✅ |
-| value | TEXT | - | - |
-
-### schema_version
-| Поле | Тип | По умолчанию | PK |
-|------|------|-------------|-----|
-| version | INTEGER | - | ✅ |
-
----
-
-## 4. Детальный функционал системы
-
-Система разделена на три логических блока: Клиентский Бот, Админский Бот (пульт) и WebApp CRM.
-
-### A. Клиентский Бот (Для абонентов)
-1. **Регистрация / Привязка:** Пользователь привязывает свой Telegram-аккаунт к IP-адресу в VPN (или админ делает это вручную через `/bind`).
-2. **Личный кабинет:** Команда `/start` показывает пользователю его выделенный IP, сервер (SE/RU), статус оплаты (до какого числа) и объем потраченного трафика.
-3. **Поддержка (Тикеты):** Пользователь может отправить текстовое сообщение боту, и оно автоматически сформирует тикет. Ответ администратора придет пользователю сообщением от лица бота.
-
-### B. Telegram Админка (Пульт администратора в боте)
-Взаимодействие происходит напрямую в чате с ботом.
-1. **Быстрый дашборд (`/start`):** Выводит онлайн-статус пользователей, загрузку CPU/RAM главного сервера и статус RU-ноды. Содержит кнопку запуска WebApp.
-2. **Мониторинг Серверов ("📡 Серверы"):**
-   * *Статус* — текстовые progress-бары использования ресурсов серверов.
-   * *Нагрузка* — генерация суточных графиков (через matplotlib).
-   * *Пинг* — измерение пинга с RU-сервера до Google, Telegram и т.д.
-   * *Рестарт SE / RU* — принудительная перезагрузка Docker-контейнеров `amnezia-awg` с предварительным подтверждением.
-3. **Обслуживание ("🛠 Сервис"):**
-   * *Бэкап* — скачивание актуальной базы данных файлом в чат.
-   * *Журнал действий* — просмотр логов администратора.
-   * *Дайджест* — принудительный вызов утреннего отчета.
-4. **Быстрый поиск ("🔍 Поиск" / `/search`):** Найти абонента по IP и узнать, какому Alias он принадлежит.
-
-### C. WebApp (CRM Система)
-Основной инструмент управления бизнесом. Открывается внутри Telegram как встроенное мини-приложение.
-
-#### 1. Дашборд (Главная)
-* Кольцевые диаграммы с онлайн/офлайн статусом и долей просроченных подписок.
-* Круговые диаграммы утилизации серверов (Трафик, подключенные устройства по странам: SE vs RU).
-* Зал ожидания (Waiting Room) — IP-адреса, подключенные к VPN, но не привязанные к TG-аккаунтам.
-
-#### 2. Абоненты
-* Карточный список всех клиентов с "умным" поиском.
-* Быстрые фильтры: "Все", "Онлайн", "Истекают" (<3 дней), "Должники" (просрочено).
-* Управление через **Карточку абонента**:
-  * Изменение Alias.
-  * Установка лимита скорости (10 / 30 / 50 / 100 Мбит/с, Максимум или Карцер/Punish).
-  * Управление подпиской: +1/+3/+6 месяцев, дата рассчитывается автоматически.
-  * Отвязка TG-аккаунта.
-* **Массовая рассылка**: Асинхронная рассылка всем привязанным пользователям.
-* **Экспорт**: CSV-выгрузка и скачивание бэкапа БД.
-
-#### 3. Поддержка (Тикеты)
-* Единая переписка с каждым пользователем, группировка в один чат.
-* Разделение на "Открытые" и "Закрытые".
-* Ответ клиенту (через Telegram от имени бота), закрытие и удаление тикетов.
-* При новом ответе клиента закрытый тикет автоматически откроется снова.
-
-#### 4. Журнал Аудита
-* Логирование всех действий админа с метками времени.
-
-#### 5. Мониторинг серверов
-* CPU, RAM, Disk, Uptime серверов SE и RU.
-* Ping до внешних сервисов.
-* Перезапуск контейнеров и серверов (с cooldown 30 секунд).
-* История нагрузки (графики).
-
-#### 6. Настройки
-* Пороги мониторинга (CPU, RAM).
-* Параметры биллинга (дни предупреждения).
-
----
-
-## 5. API Эндпоинты WebApp (FastAPI)
-
-Все эндпоинты требуют заголовок `X-Telegram-Init-Data` с криптографической подписью.
-
-| Метод | Путь | Описание |
-|-------|------|----------|
-| GET | `/api/users` | Список всех абонентов с VPN-статистикой |
-| GET | `/api/user/{ip}` | Детали абонента по IP |
-| POST | `/api/user/{ip}/speed` | Установка лимита скорости |
-| POST | `/api/user/{ip}/rename` | Изменение Alias |
-| POST | `/api/user/{ip}/extend` | Продление подписки |
-| POST | `/api/user/{ip}/bind` | Привязка TG-аккаунта |
-| POST | `/api/user/{ip}/unbind` | Отвязка TG-аккаунта |
-| DELETE | `/api/user/{ip}/peer` | Удаление пира из WireGuard |
-| GET | `/api/servers` | Метрики серверов SE и RU |
-| GET | `/api/ping` | Пинг с RU-ноды |
-| GET | `/api/server/{side}/history` | История нагрузки сервера |
-| POST | `/api/server/{side}/{action}` | Действие с сервером (restart, reboot, ping) |
-| GET | `/api/waiting_room` | Неприватные IP |
-| GET | `/api/audit` | Журнал аудита |
-| GET | `/api/tickets` | Список тикетов |
-| POST | `/api/ticket/{id}/reply` | Ответ на тикет |
-| POST | `/api/ticket/{id}/close` | Закрытие тикета |
-| POST | `/api/ticket/{id}/delete` | Удаление тикета |
-| POST | `/api/broadcast` | Массовая рассылка |
-| GET | `/api/export/csv` | Экспорт CSV |
-| GET | `/api/export/backup` | Скачивание бэкапа БД |
-| GET | `/api/settings` | Получение настроек |
-| POST | `/api/settings` | Сохранение настроек |
-
----
-
-## 6. Защита и Безопасность
-
-* **Авторизация Admin WebApp CRM:** проверка `X-Telegram-Init-Data` (HMAC-SHA256 + `auth_date` freshness), `X-API-Key` (`hmac.compare_digest`), или HttpOnly session cookie (`/api/auth/session` с CSRF-проверкой `Origin` и rate-limit).
-* **Авторизация Client Mini App (`/client`, `/api/client/*`):** проверка `X-Telegram-Init-Data`, строгий scoping устройств по `tg_user_id` (защита от IDOR), проверка magic-bytes при загрузке чека (`/api/client/receipt`).
-* **Telegram Webhook:** обязательный заголовок `X-Telegram-Bot-Api-Secret-Token` (`WEBHOOK_SECRET`, fail-closed при пустом секрете).
-* **Telegram-бот:**
-  * IDOR-защита переименования устройств (`cb_rename_do`, `_process_rename`) через `validate_vpn_ip()` и сверку владельца `tg_user_id`.
-  * `@admin_only`, `@admin_only_callback`, `@group_member_only` (для `Message` и `CallbackQuery`) и `@rate_limit` с автоочисткой кэшей.
-  * Экранирование `html.escape()` в HTML-сообщениях бота и тикетов; валидация и `shlex.quote` интерфейса в `vpn/qos.py`.
-* **SQL-инъекции и CSV:** параметризованные SQLite-запросы, whitelist `ALLOWED_FIELDS`, защита от CSV formula injection.
-* **Бэкапы:**
-  * Локально: `scripts/backup.sh` и системный cron/скрипт бэкапа (горячий `.backup` `vpn_bot.db` + `x-ui.db` + `configs` в `~/backups`, права `0600`, ротация 14 дней).
-  * В Telegram (`tasks.py` `send_backup_archive`): горячий SQLite `.backup` упаковывается в `.tar.gz.gpg` (GPG AES-256 с ключом `BACKUP_ENCRYPTION_KEY`); без ключа отправка открытых `.db` блокируется.
-
----
-
-## 7. Деплой и обновление
-
-### Установка зависимостей
-```bash
-cd /path/to/vpn_bot
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
+```text
+├── cmd/
+│   ├── vpn-control/          # Точка входа контроллера и CLI
+│   └── vpn-node-agent/       # Точка входа Zero-Shell mTLS агента
+├── internal/
+│   ├── bot/                  # Роутер Telegram-бота (админка, минимальное клиентское меню, RBAC)
+│   ├── charts/               # Чистый Go-рендерер 24ч PNG-графиков CPU/RAM
+│   ├── cli/                  # CLI-мастер setup/add-node/list-nodes/test и PKI
+│   ├── config/               # Парсер .env, NODE_1..20, единая версия BotVersion (ldflags)
+│   ├── db/                   # Cgo-free SQLite WAL (modernc.org/sqlite), миграции, аудит, тикеты
+│   ├── nodeagent/            # mTLS-сервер (TLS 1.2+, RequireAndVerifyClientCert), allowlist, /proc
+│   ├── tasks/                # Фоновый сбор метрик, биллинг, алерты, GPG AES-256 бэкапы
+│   ├── tgapi/                # HTTP-клиент Telegram Bot API
+│   ├── vpn/                  # mTLS keep-alive пул, SSH ControlMaster fallback, QoS (tc), пиры
+│   └── webapp/               # HTTP-сервер, Gzip/CSP/HSTS/CORS, HMAC/cookie auth, CRM и /client API
+├── webapp/
+│   ├── embed.go              # //go:embed static/*
+│   └── static/               # Фронтенд Admin CRM (index.html) и Client Mini App (client.html)
+├── scripts/backup.sh         # Локальный скрипт зашифрованного резервного копирования
+├── install.sh                # Автоматический установщик (скачивание релиза или сборка из исходников)
+└── update.sh                 # Обновление бинарников и перезапуск systemd-служб
 ```
 
-### Обновление кода
+---
+
+## 3. Безопасность и транспорт
+
+* **Zero-Shell mTLS (`internal/nodeagent`, `internal/vpn`):**
+  * Взаимная аутентификация X.509 (`tls.RequireAndVerifyClientCert`), опциональная привязка к IP контроллера (`AGENT_ALLOWED_CLIENT_IP`), лимит тела запроса `16 КБ` (`413`).
+  * Все системные вызовы выполняются напрямую через `exec.CommandContext` по строгому белому списку операций (`show_all_dump`, `show_dump`, `read_clients_table`, `remove_peer`, `quick_save`, `tc_qdisc_show`, `tc_apply`) без `/bin/sh`.
+* **Авторизация WebApp (`internal/webapp/auth.go`):**
+  * Telegram Mini App: HMAC-SHA256 проверка `X-Telegram-Init-Data` + свежесть `auth_date`.
+  * Браузерная CRM: обмен `ADMIN_API_KEY` (`subtle.ConstantTimeCompare`, только заголовок — `?api_key=` в URL запрещён) на подписанную `HttpOnly; SameSite=Lax` cookie-сессию с защитой от брутфорса (`429`) и TTL-очисткой кэша.
+* **Резервное копирование:** горячий снимок SQLite WAL шифруется GPG AES-256 (`BACKUP_ENCRYPTION_KEY`); отправка незашифрованного `.db` заблокирована.
+
+---
+
+## 4. Сборка, тесты и эксплуатация
+
 ```bash
-cd /path/to/vpn_bot
-# Внести изменения в код
-git add -A && git commit -m "описание изменений"
-sudo systemctl restart vpn-bot.service vpn-webapp.service
+# Проверка форматирования, статического анализа и тестов с race-детектором
+gofmt -s -l cmd internal webapp
+go vet ./...
+go test -v -race ./...
+
+# Статическая сборка бинарников с версией из Git-тега
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
+  -ldflags="-s -w -X github.com/KJZNNetX/Bot-Amnezia-WG/internal/config.BotVersion=2.1.0" \
+  -o bin/vpn-control ./cmd/vpn-control
+
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
+  -ldflags="-s -w -X github.com/KJZNNetX/Bot-Amnezia-WG/internal/nodeagent.AgentVersion=2.1.0" \
+  -o bin/vpn-node-agent ./cmd/vpn-node-agent
 ```
 
-### Просмотр логов после обновления
+### Основные команды управления на сервере
 ```bash
-journalctl -u vpn-bot.service -n 50 -f
-journalctl -u vpn-webapp.service -n 20 -f
+./bin/vpn-control test          # Диагностика .env, SQLite и доступности нод
+./bin/vpn-control list-nodes    # Список всех подключённых нод
+./bin/vpn-control version       # Текущая версия контроллера
+curl -s http://127.0.0.1:8080/health  # Проверка работоспособности HTTP-сервера
 ```

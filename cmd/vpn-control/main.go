@@ -38,6 +38,30 @@ func acquirePIDLock(pidPath string) *os.File {
 	return f
 }
 
+func startWebhookMonitor(ctx context.Context, cfg *config.Config, tg *tgapi.Client) {
+	go func() {
+		ticker := time.NewTicker(60 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				_ = config.LoadDotEnv(cfg.EnvPath)
+				curBase := strings.TrimRight(strings.TrimSpace(os.Getenv("WEBHOOK_URL")), "/")
+				if curBase == "" {
+					continue
+				}
+				want := curBase + "/webhook/telegram"
+				if info, ierr := tg.GetWebhookInfo(); ierr == nil && info.URL != want {
+					log.Printf("Webhook рассинхронизирован (%q != %q), восстанавливаю...", info.URL, want)
+					_, _ = tg.SetWebhook(want, strings.TrimSpace(os.Getenv("WEBHOOK_SECRET")), 40)
+				}
+			}
+		}
+	}()
+}
+
 func runSetWebhookCLI(baseDir, explicitURL string) int {
 	cfg, err := config.Load(baseDir)
 	if err != nil {
@@ -107,10 +131,12 @@ func main() {
 		os.Exit(cli.CmdTest(baseDir))
 	case "set-webhook":
 		os.Exit(runSetWebhookCLI(baseDir, flagURL))
+	case "pki":
+		os.Exit(cli.RunPKI(baseDir, os.Args[2:]))
 	case "serve", "bot":
 		// handled below
 	default:
-		fmt.Fprintf(os.Stderr, "Неизвестная команда: %s\nДоступные команды: serve, bot, set-webhook, setup, add-node, list-nodes, test, version\n", sub)
+		fmt.Fprintf(os.Stderr, "Неизвестная команда: %s\nДоступные команды: serve, bot, set-webhook, pki, setup, add-node, list-nodes, test, version\n", sub)
 		os.Exit(1)
 	}
 
@@ -152,6 +178,7 @@ func main() {
 	wantWebhook := useWebhookStr == "true" || useWebhookStr == "1" || useWebhookStr == "yes"
 	whBase := strings.TrimRight(strings.TrimSpace(os.Getenv("WEBHOOK_URL")), "/")
 
+	var webHandler *webapp.Server
 	var httpSrv *http.Server
 
 	if sub == "serve" {
@@ -166,6 +193,11 @@ func main() {
 		if (!wantWebhook || whBase == "") && os.Getenv("DISABLE_BOT_POLLING") != "1" {
 			log.Printf("WEBHOOK_URL не задан: запуск встроенного Long Polling (v%s)...", cfg.Version)
 			go router.RunPolling(ctx)
+		}
+
+		// Built-in self-healing webhook monitor (allows running a single unified systemd service without vpn-bot)
+		if wantWebhook && whBase != "" && os.Getenv("DISABLE_WEBHOOK_MONITOR") != "1" {
+			startWebhookMonitor(ctx, cfg, tg)
 		}
 
 		bindHost := os.Getenv("WEBAPP_HOST")
@@ -183,7 +215,7 @@ func main() {
 			bindPort = "8080"
 		}
 		addr := bindHost + ":" + bindPort
-		webHandler := webapp.NewServer(cfg, store, eng, tg)
+		webHandler = webapp.NewServer(cfg, store, eng, tg)
 		httpSrv = &http.Server{
 			Addr:              addr,
 			Handler:           webHandler,
@@ -264,6 +296,9 @@ func main() {
 	sig := <-sigCh
 	log.Printf("Получен сигнал %v, корректное завершение...", sig)
 	cancel()
+	if webHandler != nil {
+		webHandler.CloseSSE()
+	}
 	if httpSrv != nil {
 		shCtx, shCancel := context.WithTimeout(context.Background(), 8*time.Second)
 		_ = httpSrv.Shutdown(shCtx)

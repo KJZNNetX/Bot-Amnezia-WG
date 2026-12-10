@@ -18,7 +18,7 @@
         <div class="page-header">
             <div>
                 <h2 class="page-title">Дашборд</h2>
-                <div class="page-subtitle">KJZNNETx Network Control · v1.1.0</div>
+                <div class="page-subtitle">KJZNNETx Network Control · <span id="app-version">v2.1.0</span></div>
             </div>
             <button class="btn btn-secondary btn-sm" onclick="refreshAllDashboard()" title="Обновить">🔄 Обновить</button>
         </div>
@@ -2296,6 +2296,10 @@
                     const stRes = await fetch('/api/auth/status', { credentials: 'same-origin' });
                     if (stRes.ok) {
                         const st = await stRes.json();
+                        if (st.version) {
+                            const vEl = document.getElementById('app-version');
+                            if (vEl) vEl.textContent = 'v' + st.version;
+                        }
                         if (st.authenticated) {
                             _isAuthenticated = true;
                             _authType = st.auth_type || 'session';
@@ -2311,9 +2315,31 @@
                 hideLoginModal();
                 switchPage('dashboard', document.querySelector('.tab-bar .tab-btn.active'));
                 refreshCommsBadges();
+                startSSEStream();
             } else {
                 showLoginModal();
             }
+        }
+
+        let _sseSource = null;
+        let _sseConnected = false;
+        function startSSEStream() {
+            if (_authType !== 'session' || typeof EventSource === 'undefined') return;
+            if (_sseSource) { try { _sseSource.close(); } catch (_) {} }
+            try {
+                _sseSource = new EventSource('/api/events', { withCredentials: true });
+                _sseSource.onopen = () => { _sseConnected = true; };
+                _sseSource.addEventListener('snapshot', (ev) => {
+                    try {
+                        const d = JSON.parse(ev.data);
+                        const onlEl = document.getElementById('stat-online');
+                        const totEl = document.getElementById('stat-total');
+                        if (onlEl && typeof d.online_users === 'number') onlEl.textContent = d.online_users;
+                        if (totEl && typeof d.total_users === 'number') totEl.textContent = d.total_users;
+                    } catch (_) {}
+                });
+                _sseSource.onerror = () => { _sseConnected = false; };
+            } catch (_) { _sseConnected = false; }
         }
 
         bootstrapAuth();

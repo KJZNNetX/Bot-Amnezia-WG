@@ -23,10 +23,10 @@ import (
 	"time"
 )
 
-const (
-	AgentVersion = "1.1.0"
-	maxBodyBytes = 16384
-)
+// AgentVersion is the default node-agent version and can be overridden at build time via -ldflags.
+var AgentVersion = "2.1.0"
+
+const maxBodyBytes = 16384
 
 var (
 	defaultServices = map[string]bool{
@@ -157,13 +157,20 @@ func defaultRunner(ctx context.Context, argv []string) CmdResult {
 	}
 }
 
+type dumpCacheEntry struct {
+	res       CmdResult
+	expiresAt time.Time
+}
+
 // Agent implements the HTTP handlers and system collectors for vpn-node-agent.
 type Agent struct {
-	cfg     Config
-	cpuMu   sync.Mutex
-	hasCPU  bool
-	prevTot uint64
-	prevIdl uint64
+	cfg       Config
+	cpuMu     sync.Mutex
+	hasCPU    bool
+	prevTot   uint64
+	prevIdl   uint64
+	dumpMu    sync.Mutex
+	dumpCache map[string]dumpCacheEntry
 }
 
 // New creates a new Agent instance.
@@ -180,7 +187,7 @@ func New(cfg Config) *Agent {
 	if !cfg.VPNSubnet.IsValid() {
 		cfg.VPNSubnet = netip.MustParsePrefix("10.8.0.0/16")
 	}
-	return &Agent{cfg: cfg}
+	return &Agent{cfg: cfg, dumpCache: make(map[string]dumpCacheEntry)}
 }
 
 func (a *Agent) cmdPrefix() []string {
@@ -622,7 +629,24 @@ func (a *Agent) HandleVPNOp(payload map[string]any) (int, map[string]any) {
 
 	switch op {
 	case "show_all_dump":
+		cacheKey := container + ":" + wgCmd
+		now := time.Now()
+		a.dumpMu.Lock()
+		if c, ok := a.dumpCache[cacheKey]; ok && now.Before(c.expiresAt) {
+			a.dumpMu.Unlock()
+			res = c.res
+			break
+		}
+		a.dumpMu.Unlock()
 		res = a.runTimeout(12*time.Second, append(prefix, wgCmd, "show", "all", "dump")...)
+		if res.ReturnCode == 0 {
+			a.dumpMu.Lock()
+			if a.dumpCache == nil {
+				a.dumpCache = make(map[string]dumpCacheEntry)
+			}
+			a.dumpCache[cacheKey] = dumpCacheEntry{res: res, expiresAt: time.Now().Add(2 * time.Second)}
+			a.dumpMu.Unlock()
+		}
 	case "show_dump":
 		res = a.runTimeout(12*time.Second, append(prefix, wgCmd, "show", iface, "dump")...)
 	case "show_allowed_ips":
@@ -635,8 +659,14 @@ func (a *Agent) HandleVPNOp(payload map[string]any) (int, map[string]any) {
 			return 400, map[string]any{"ok": false, "error": "Invalid WireGuard public key"}
 		}
 		res = a.runTimeout(10*time.Second, append(prefix, wgCmd, "set", iface, "peer", pubkey, "remove")...)
+		a.dumpMu.Lock()
+		delete(a.dumpCache, container+":"+wgCmd)
+		a.dumpMu.Unlock()
 	case "quick_save":
 		res = a.runTimeout(10*time.Second, append(prefix, wgCmd+"-quick", "save", iface)...)
+		a.dumpMu.Lock()
+		delete(a.dumpCache, container+":"+wgCmd)
+		a.dumpMu.Unlock()
 	case "tc_qdisc_show":
 		res = a.runTimeout(8*time.Second, append(prefix, "tc", "qdisc", "show", "dev", iface)...)
 	case "tc_apply":

@@ -164,13 +164,15 @@ type dumpCacheEntry struct {
 
 // Agent implements the HTTP handlers and system collectors for vpn-node-agent.
 type Agent struct {
-	cfg       Config
-	cpuMu     sync.Mutex
-	hasCPU    bool
-	prevTot   uint64
-	prevIdl   uint64
-	dumpMu    sync.Mutex
-	dumpCache map[string]dumpCacheEntry
+	cfg        Config
+	cpuMu      sync.Mutex
+	hasCPU     bool
+	prevTot    uint64
+	prevIdl    uint64
+	lastCPUPct float64
+	lastCPUTS  time.Time
+	dumpMu     sync.Mutex
+	dumpCache  map[string]dumpCacheEntry
 }
 
 // New creates a new Agent instance.
@@ -237,30 +239,56 @@ func readCPUPair() (uint64, uint64, error) {
 	return sum, idle, nil
 }
 
-// CollectMetrics reads /proc/stat, /proc/meminfo, /proc/uptime, /proc/net/dev, and statfs("/").
-func (a *Agent) CollectMetrics() map[string]any {
-	a.cpuMu.Lock()
-	var t1, i1, t2, i2 uint64
-	if !a.hasCPU {
-		t1, i1, _ = readCPUPair()
-		time.Sleep(100 * time.Millisecond)
-		t2, i2, _ = readCPUPair()
-	} else {
-		t1, i1 = a.prevTot, a.prevIdl
-		t2, i2, _ = readCPUPair()
+func calcCPUPct(t1, i1, t2, i2 uint64) float64 {
+	if t2 <= t1 {
+		return 0.0
 	}
-	a.prevTot, a.prevIdl, a.hasCPU = t2, i2, true
-	a.cpuMu.Unlock()
-
-	dt := float64(1)
-	if t2 > t1 {
-		dt = float64(t2 - t1)
-	}
-	di := float64(0)
+	dt := float64(t2 - t1)
+	di := 0.0
 	if i2 > i1 {
 		di = float64(i2 - i1)
 	}
-	cpuPct := round1((1.0 - (di / dt)) * 100.0)
+	if di > dt {
+		di = dt
+	}
+	pct := round1((1.0 - (di / dt)) * 100.0)
+	if pct < 0 {
+		return 0.0
+	}
+	if pct > 100 {
+		return 100.0
+	}
+	return pct
+}
+
+// CollectMetrics reads /proc/stat, /proc/meminfo, /proc/uptime, /proc/net/dev, and statfs("/").
+func (a *Agent) CollectMetrics() map[string]any {
+	a.cpuMu.Lock()
+	var cpuPct float64
+	now := time.Now()
+	if !a.hasCPU {
+		t1, i1, _ := readCPUPair()
+		time.Sleep(150 * time.Millisecond)
+		t2, i2, _ := readCPUPair()
+		if t2 > t1 {
+			cpuPct = calcCPUPct(t1, i1, t2, i2)
+		}
+		a.prevTot, a.prevIdl, a.hasCPU = t2, i2, true
+		a.lastCPUPct, a.lastCPUTS = cpuPct, now
+	} else if now.Sub(a.lastCPUTS) < time.Second {
+		cpuPct = a.lastCPUPct
+	} else {
+		t2, i2, _ := readCPUPair()
+		if t2 > a.prevTot && (t2-a.prevTot) >= 10 {
+			cpuPct = calcCPUPct(a.prevTot, a.prevIdl, t2, i2)
+			a.prevTot, a.prevIdl = t2, i2
+			a.lastCPUPct, a.lastCPUTS = cpuPct, now
+		} else {
+			cpuPct = a.lastCPUPct
+		}
+	}
+	a.cpuMu.Unlock()
+
 	cpuStr := strconv.FormatFloat(cpuPct, 'f', 1, 64)
 
 	var memTotalKB, memAvailKB, memFreeKB uint64

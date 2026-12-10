@@ -45,30 +45,55 @@ func readProcCPUPair() (uint64, uint64, error) {
 	return sum, idle, nil
 }
 
-// GetLocalMetrics collects local Linux host telemetry directly from /proc and statfs("/") without external binaries.
-func (e *Engine) GetLocalMetrics() map[string]any {
-	e.cpuMu.Lock()
-	var t1, i1, t2, i2 uint64
-	if !e.hasCPU {
-		t1, i1, _ = readProcCPUPair()
-		time.Sleep(40 * time.Millisecond)
-		t2, i2, _ = readProcCPUPair()
-	} else {
-		t1, i1 = e.prevTot, e.prevIdl
-		t2, i2, _ = readProcCPUPair()
+func calcProcCPUPct(t1, i1, t2, i2 uint64) float64 {
+	if t2 <= t1 {
+		return 0.0
 	}
-	e.prevTot, e.prevIdl, e.hasCPU = t2, i2, true
-	e.cpuMu.Unlock()
-
-	dt := 1.0
-	if t2 > t1 {
-		dt = float64(t2 - t1)
-	}
+	dt := float64(t2 - t1)
 	di := 0.0
 	if i2 > i1 {
 		di = float64(i2 - i1)
 	}
-	cpuPct := round1((1.0 - di/dt) * 100.0)
+	if di > dt {
+		di = dt
+	}
+	pct := round1((1.0 - di/dt) * 100.0)
+	if pct < 0 {
+		return 0.0
+	}
+	if pct > 100 {
+		return 100.0
+	}
+	return pct
+}
+
+// GetLocalMetrics collects local Linux host telemetry directly from /proc and statfs("/") without external binaries.
+func (e *Engine) GetLocalMetrics() map[string]any {
+	e.cpuMu.Lock()
+	var cpuPct float64
+	now := time.Now()
+	if !e.hasCPU {
+		t1, i1, _ := readProcCPUPair()
+		time.Sleep(150 * time.Millisecond)
+		t2, i2, _ := readProcCPUPair()
+		if t2 > t1 {
+			cpuPct = calcProcCPUPct(t1, i1, t2, i2)
+		}
+		e.prevTot, e.prevIdl, e.hasCPU = t2, i2, true
+		e.lastCPUPct, e.lastCPUTS = cpuPct, now
+	} else if now.Sub(e.lastCPUTS) < time.Second {
+		cpuPct = e.lastCPUPct
+	} else {
+		t2, i2, _ := readProcCPUPair()
+		if t2 > e.prevTot && (t2-e.prevTot) >= 10 {
+			cpuPct = calcProcCPUPct(e.prevTot, e.prevIdl, t2, i2)
+			e.prevTot, e.prevIdl = t2, i2
+			e.lastCPUPct, e.lastCPUTS = cpuPct, now
+		} else {
+			cpuPct = e.lastCPUPct
+		}
+	}
+	e.cpuMu.Unlock()
 
 	var memTotalKB, memAvailKB, memFreeKB uint64
 	var hasAvail bool

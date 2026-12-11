@@ -137,6 +137,8 @@ func (s *Server) routeAPI(w http.ResponseWriter, r *http.Request, path string) {
 		} else {
 			writeDetailError(w, 405, "Method Not Allowed")
 		}
+	case strings.HasPrefix(path, "/api/xray/native/"):
+		s.dispatchNativeXrayRoute(w, r, path, adm)
 	case path == "/api/xray/inbounds" && r.Method == http.MethodGet:
 		s.handleXrayInbounds(w, r)
 	case path == "/api/xray/client" && r.Method == http.MethodPost:
@@ -176,6 +178,9 @@ func isKnownAdminRoute(path, method string) bool {
 		return method == http.MethodPost
 	case "/api/settings", "/api/nodes":
 		return method == http.MethodGet || method == http.MethodPost
+	}
+	if strings.HasPrefix(path, "/api/xray/native/") {
+		return true
 	}
 	if strings.HasPrefix(path, "/api/xray/client/") {
 		return method == http.MethodDelete || (method == http.MethodGet && strings.HasSuffix(path, "/qr"))

@@ -6,7 +6,7 @@
     <title>KJZNNETx Admin Panel</title>
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
     <script src="/static/chart.js?v=20"></script>
-    <script src="/static/panel_v3.js?v=31"></script>
+    <script src="/static/panel_v3.js?v=32"></script>
     <link rel="stylesheet" href="/static/theme.css?v=22">
     <link rel="stylesheet" href="/static/index.css?v=22">
 </head>
@@ -264,13 +264,13 @@
             </div>
             <div style="display:flex; gap:8px;">
                 <button class="btn btn-primary btn-sm" onclick="openNodeEditModal()">➕ Добавить сервер</button>
-                <button class="btn btn-secondary btn-sm" onclick="openVlessCreateModal()">⚡ Новый VLESS</button>
+                <button class="btn btn-secondary btn-sm" onclick="openNativeInboundModal()">⚡ Новый инбаунд</button>
             </div>
         </div>
 
         <div class="tabs-wrapper">
             <button type="button" class="tab-btn active" id="fleet-btn-nodes" onclick="switchFleetTab('nodes')">🖥️ Серверы (Ноды)</button>
-            <button type="button" class="tab-btn" id="fleet-btn-vless" onclick="switchFleetTab('vless')">⚡ VLESS / Xray</button>
+            <button type="button" class="tab-btn" id="fleet-btn-vless" onclick="switchFleetTab('vless')">⚡ Xray-Core (VLESS / Reality)</button>
         </div>
 
         <div id="fleet-view-nodes">
@@ -278,10 +278,23 @@
         </div>
 
         <div id="fleet-view-vless" style="display:none;">
-            <h4 style="margin:6px 0 10px;">Обнаруженные Xray / 3X-UI инбаунды</h4>
-            <div id="vless-inbounds-list" style="margin-bottom:16px;"></div>
-            <h4 style="margin:6px 0 10px;">Управляемые VLESS клиенты</h4>
-            <div id="vless-clients-list"></div>
+            <div class="card" style="margin-bottom:14px;">
+                <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px;">
+                    <div>
+                        <div style="font-weight:700; font-size:15px;">⚡ Собственный движок <span class="mono">kjzn-xray</span> <span id="xray-core-badge" class="pill-badge">Проверка...</span></div>
+                        <div id="xray-core-ver" class="mono" style="font-size:11px; color:var(--text-muted); margin-top:2px;">Работает независимо рядом с 3X-UI</div>
+                    </div>
+                    <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+                        <input id="xray-pub-host-input" class="form-control mono" style="width:170px; padding:6px 10px; font-size:12px;" placeholder="IP / Домен для ссылок">
+                        <button class="btn btn-outline btn-sm" onclick="saveXrayPublicHost()">💾 Хост</button>
+                        <button class="btn btn-primary btn-sm" onclick="openNativeInboundModal()">➕ Инбаунд</button>
+                        <button class="btn btn-secondary btn-sm" onclick="syncNativeXrayTraffic()">🔄 Трафик</button>
+                        <button class="btn btn-secondary btn-sm" onclick="applyNativeXrayConfig()">⚡ Применить</button>
+                        <button class="btn btn-outline btn-sm" onclick="openContainerLogs('node_1','kjzn-xray')">📜 Логи</button>
+                    </div>
+                </div>
+            </div>
+            <div id="native-xray-inbounds"></div>
         </div>
     </div>
 
@@ -626,6 +639,62 @@
             <input id="nm-agent" class="form-control mono" placeholder="https://198.51.100.20:9443">
         </div>
         <button class="btn btn-primary" onclick="saveManagedNode()">💾 Сохранить ноду</button>
+    </div>
+
+    <!-- Native Xray Inbound Editor Modal (3X-UI grade) -->
+    <div id="xray-inbound-modal" class="modal" style="z-index:260;">
+        <button class="modal-close" onclick="closeAllModals()">×</button>
+        <h3 id="xi-modal-title" style="margin-bottom:12px;">⚡ Новый Xray Инбаунд</h3>
+        <input type="hidden" id="xi-id">
+        <div style="display:grid; grid-template-columns:2fr 1fr 1fr; gap:10px; margin-bottom:10px;">
+            <div><label class="form-label">Название (Remark)</label><input id="xi-remark" class="form-control" placeholder="SE Reality 8448"></div>
+            <div><label class="form-label">Протокол</label>
+                <select id="xi-proto" class="form-control"><option value="vless">VLESS</option><option value="trojan">Trojan</option><option value="vmess">VMess</option></select>
+            </div>
+            <div><label class="form-label">Порт</label><input id="xi-port" type="number" class="form-control mono" value="8448"></div>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px; margin-bottom:10px;">
+            <div><label class="form-label">Транспорт</label>
+                <select id="xi-net" class="form-control"><option value="tcp">TCP</option><option value="xhttp">xHTTP</option><option value="ws">WebSocket</option><option value="grpc">gRPC</option></select>
+            </div>
+            <div><label class="form-label">Безопасность</label>
+                <select id="xi-sec" class="form-control"><option value="reality">REALITY</option><option value="none">None</option></select>
+            </div>
+            <div><label class="form-label">Fingerprint</label>
+                <select id="xi-fp" class="form-control"><option value="chrome">chrome</option><option value="firefox">firefox</option><option value="safari">safari</option><option value="random">random</option></select>
+            </div>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px; margin-bottom:10px;">
+            <div><label class="form-label">SNI (Маскировка)</label><input id="xi-sni" class="form-control mono" value="www.google.com"></div>
+            <div><label class="form-label">Dest (Target)</label><input id="xi-dest" class="form-control mono" value="www.google.com:443"></div>
+            <div><label class="form-label">Flow</label><input id="xi-flow" class="form-control mono" value="xtls-rprx-vision"></div>
+        </div>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+            <label class="form-label" style="margin:0;">X25519 Reality ключи & ShortID</label>
+            <button type="button" class="btn btn-outline btn-sm" onclick="generateRealityKeysUI()">🎲 Сгенерировать X25519</button>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px;">
+            <div><input id="xi-priv" class="form-control mono" placeholder="Private Key (авто)"></div>
+            <div><input id="xi-pub" class="form-control mono" placeholder="Public Key (авто)"></div>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:14px;">
+            <div><label class="form-label">ShortIDs (hex)</label><input id="xi-sids" class="form-control mono" placeholder="a1b2c3d4"></div>
+            <div><label class="form-label">Path / ServiceName</label><input id="xi-path" class="form-control mono" value="/"></div>
+        </div>
+        <button class="btn btn-primary" onclick="saveNativeInbound()">💾 Сохранить и применить к kjzn-xray</button>
+    </div>
+
+    <!-- Native Xray Client Create Modal -->
+    <div id="xray-client-modal" class="modal" style="z-index:260;">
+        <button class="modal-close" onclick="closeAllModals()">×</button>
+        <h3 style="margin-bottom:12px;">👤 Новый клиент Xray</h3>
+        <input type="hidden" id="xc-inb-id">
+        <div style="margin-bottom:10px;"><label class="form-label">Имя / Email клиента</label><input id="xc-alias" class="form-control" placeholder="Алексей iPhone"></div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:14px;">
+            <div><label class="form-label">Лимит трафика (ГБ, 0 = ∞)</label><input id="xc-limit" type="number" class="form-control mono" value="0"></div>
+            <div><label class="form-label">Срок действия (дней, 0 = ∞)</label><input id="xc-days" type="number" class="form-control mono" value="30"></div>
+        </div>
+        <button class="btn btn-primary" onclick="saveNativeClient()">⚡ Создать клиента + Подписку</button>
     </div>
 
     <!-- VLESS Client Create Modal -->

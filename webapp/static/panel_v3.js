@@ -214,83 +214,235 @@ async function openContainerLogs(nodeId, container) {
     }
 }
 
-/* ─── VLESS Reality / Xray Panel ───────────────────────────────────────────── */
+/* ─── Native Xray-Core Panel (3X-UI / Marzban grade) ───────────────────────── */
+
+let _nativeInboundsCache = [];
+
+function fmtBytesCompact(b) {
+    b = Number(b || 0);
+    if (b < 1024) return b + ' B';
+    if (b < 1048576) return (b / 1024).toFixed(1) + ' KB';
+    if (b < 1073741824) return (b / 1048576).toFixed(1) + ' MB';
+    return (b / 1073741824).toFixed(2) + ' GB';
+}
 
 async function loadXrayPanel() {
-    const inbBox = document.getElementById('vless-inbounds-list');
-    const cliBox = document.getElementById('vless-clients-list');
-    if (!inbBox || !cliBox) return;
+    const box = document.getElementById('native-xray-inbounds');
+    if (!box) return;
+    box.innerHTML = '<div class="card skeleton" style="height:120px;"></div>';
     try {
-        const res = await apiFetch('/api/xray/inbounds');
+        const res = await apiFetch('/api/xray/native/overview');
         const data = await res.json();
+        const core = data.core || {};
+        const badge = document.getElementById('xray-core-badge');
+        const verEl = document.getElementById('xray-core-ver');
+        const hostInp = document.getElementById('xray-pub-host-input');
+        if (badge) {
+            badge.textContent = core.running ? '🟢 Running' : ('⚪ ' + (core.status || 'stopped'));
+            badge.className = 'pill-badge ' + (core.running ? 'success' : 'warning');
+        }
+        if (verEl) verEl.textContent = core.version || 'Контейнер kjzn-xray (работает отдельно от 3X-UI)';
+        if (hostInp && !hostInp.value && data.public_host) hostInp.value = data.public_host;
+
         const inbounds = data.inbounds || [];
         const clients = data.clients || [];
-        inbBox.innerHTML = inbounds.length
-            ? inbounds.map((ib) => `<div class="list-item" style="cursor:default;">
-                <div class="item-content">
-                    <div class="item-title">⚡ ${escapeHtml(ib.protocol.toUpperCase())} :${ib.port} <span class="pill-badge accent">${escapeHtml(ib.security || 'reality')}</span></div>
-                    <div class="item-sub">${escapeHtml(ib.node_alias)} · SNI: ${escapeHtml(ib.sni || '—')} · Клиентов: ${ib.clients_count}</div>
-                </div>
-              </div>`).join('')
-            : '<div class="empty-state" style="padding:14px;">Активные локальные Xray/3X-UI инбаунды не обнаружены (вы всё равно можете создавать VLESS-ссылки вручную).</div>';
+        _nativeInboundsCache = inbounds;
+        if (!inbounds.length) {
+            box.innerHTML = '<div class="card"><div class="empty-state">Инбаундов пока нет. Нажмите <b>«➕ Инбаунд»</b>, чтобы создать первый VLESS Reality порт с автогенерацией X25519 ключей!</div></div>';
+            return;
+        }
+        box.innerHTML = inbounds.map((ib) => {
+            const myClients = clients.filter((c) => c.inbound_id === ib.id);
+            const cliRows = myClients.length
+                ? myClients.map((c) => {
+                    const used = fmtBytesCompact((c.up_bytes || 0) + (c.down_bytes || 0));
+                    const lim = c.limit_gb > 0 ? ` / ${c.limit_gb} GB` : ' / ∞';
+                    const exp = c.paid_until ? c.paid_until.slice(0, 10) : '∞';
+                    const stPill = c.active
+                        ? '<span class="pill-badge success" style="font-size:10px;">Активен</span>'
+                        : '<span class="pill-badge danger" style="font-size:10px;">Выкл/Истёк</span>';
+                    return `<div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:10px 0; border-top:1px solid var(--border-hairline);">
+                        <div style="min-width:200px;">
+                            <div style="font-weight:600; font-size:13px;">👤 ${escapeHtml(c.alias || c.email)} ${stPill}</div>
+                            <div class="mono" style="font-size:11px; color:var(--text-muted); margin-top:2px;">
+                                ${escapeHtml(c.uuid.slice(0, 18))}… · 📊 ${used}${lim} · 📅 ${escapeHtml(exp)}
+                            </div>
+                        </div>
+                        <div style="display:flex; flex-wrap:wrap; gap:5px;">
+                            <button class="btn btn-secondary btn-sm" title="Копировать vless://" onclick="copyTextValue('${escapeHtml(c.share_uri)}')">📋 Ключ</button>
+                            ${c.sub_url ? `<button class="btn btn-secondary btn-sm" title="Копировать ссылку-подписку /sub/" onclick="copyTextValue('${escapeHtml(c.sub_url)}')">🔗 Подписка</button>` : ''}
+                            <button class="btn btn-outline btn-sm" title="Вкл/Выкл" onclick="toggleNativeClient('${escapeHtml(c.uuid)}')">${c.enabled ? '⏸' : '▶'}</button>
+                            <button class="btn btn-outline btn-sm" title="Сбросить трафик" onclick="resetNativeClientTraffic('${escapeHtml(c.uuid)}')">↺</button>
+                            <button class="btn btn-danger btn-sm" title="Удалить" onclick="deleteNativeClient('${escapeHtml(c.uuid)}')">🗑</button>
+                        </div>
+                    </div>`;
+                }).join('')
+                : '<div style="font-size:12px; color:var(--text-muted); padding:10px 0 2px; border-top:1px solid var(--border-hairline);">Клиентов в этом инбаунде пока нет.</div>';
 
-        cliBox.innerHTML = clients.length
-            ? clients.map((c) => `<div class="list-item" style="cursor:default;">
-                <div class="item-content">
-                    <div class="item-title">🔑 ${escapeHtml(c.alias || c.email)} <span class="pill-badge success">VLESS</span></div>
-                    <div class="item-sub">${escapeHtml(c.uuid)} · До: ${escapeHtml((c.paid_until || '').slice(0, 10) || '—')}</div>
+            return `<div class="card" style="margin-bottom:14px;">
+                <div class="card-header" style="flex-wrap:wrap; gap:8px;">
+                    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                        <span style="font-size:15px;">⚡ ${escapeHtml(ib.remark)}</span>
+                        <span class="pill-badge accent">${escapeHtml(ib.protocol.toUpperCase())}</span>
+                        <span class="pill-badge mono">:${ib.port}</span>
+                        <span class="pill-badge">${escapeHtml(ib.network)} · ${escapeHtml(ib.security)}</span>
+                        <span class="pill-badge ${ib.enabled ? 'success' : 'danger'}">${ib.enabled ? 'Вкл' : 'Выкл'}</span>
+                    </div>
+                    <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                        <button class="btn btn-primary btn-sm" onclick="openNativeClientModal(${ib.id})">➕ Клиент</button>
+                        <button class="btn btn-secondary btn-sm" onclick="openNativeInboundModal(${ib.id})">✏️ Изм.</button>
+                        <button class="btn btn-outline btn-sm" onclick="toggleNativeInbound(${ib.id})">${ib.enabled ? '⏸' : '▶'}</button>
+                        <button class="btn btn-danger btn-sm" onclick="deleteNativeInbound(${ib.id})">🗑</button>
+                    </div>
                 </div>
-                <div style="display:flex; gap:6px; flex-shrink:0;">
-                    <button class="btn btn-secondary btn-sm" onclick="copyTextValue('${escapeHtml(c.vless_uri)}')">📋</button>
-                    <button class="btn btn-secondary btn-sm" onclick="showVlessQR('${escapeHtml(c.uuid)}','${escapeHtml(c.alias || c.email)}')">📲</button>
-                    <button class="btn btn-danger btn-sm" onclick="deleteVlessClient('${escapeHtml(c.uuid)}')">🗑</button>
+                <div class="mono" style="font-size:11.5px; color:var(--text-muted); margin-bottom:10px;">
+                    SNI: <b style="color:var(--text-main);">${escapeHtml(ib.sni || '—')}</b> · ShortID: <b>${escapeHtml(ib.short_ids || '—')}</b> · Flow: ${escapeHtml(ib.flow || '—')} · Клиентов: <b>${myClients.length}</b>
                 </div>
-              </div>`).join('')
-            : '<div class="empty-state" style="padding:14px;">Нет созданных VLESS-клиентов. Нажмите «➕ Новый VLESS».</div>';
+                ${cliRows}
+            </div>`;
+        }).join('');
     } catch (e) {
-        cliBox.innerHTML = `<div class="empty-state">Ошибка: ${escapeHtml(e.message)}</div>`;
+        box.innerHTML = `<div class="empty-state">Ошибка загрузки Xray: ${escapeHtml(e.message)}</div>`;
     }
 }
 
-function openVlessCreateModal() {
-    document.getElementById('vless-create-modal').classList.add('active');
+async function generateRealityKeysUI() {
+    try {
+        const res = await apiFetch('/api/xray/native/keygen', { method: 'POST' });
+        const d = await res.json();
+        if (d.ok) {
+            document.getElementById('xi-priv').value = d.private_key;
+            document.getElementById('xi-pub').value = d.public_key;
+            document.getElementById('xi-sids').value = d.short_id;
+            showToast('Пара X25519 Reality ключей сгенерирована!', 'success');
+        }
+    } catch (e) { showToast('Ошибка keygen: ' + e.message, 'error'); }
+}
+
+function openNativeInboundModal(id = 0) {
+    const ib = _nativeInboundsCache.find((x) => x.id === id);
+    document.getElementById('xi-modal-title').textContent = ib ? `✏️ Инбаунд #${ib.id}` : '⚡ Новый Xray Инбаунд';
+    document.getElementById('xi-id').value = ib ? ib.id : '';
+    document.getElementById('xi-remark').value = ib ? ib.remark : 'VLESS Reality';
+    document.getElementById('xi-proto').value = ib ? ib.protocol : 'vless';
+    document.getElementById('xi-port').value = ib ? ib.port : 8448;
+    document.getElementById('xi-net').value = ib ? ib.network : 'tcp';
+    document.getElementById('xi-sec').value = ib ? ib.security : 'reality';
+    document.getElementById('xi-fp').value = ib ? (ib.fingerprint || 'chrome') : 'chrome';
+    document.getElementById('xi-sni').value = ib ? (ib.sni || 'www.google.com') : 'www.google.com';
+    document.getElementById('xi-dest').value = ib ? (ib.dest || 'www.google.com:443') : 'www.google.com:443';
+    document.getElementById('xi-flow').value = ib ? (ib.flow || 'xtls-rprx-vision') : 'xtls-rprx-vision';
+    document.getElementById('xi-priv').value = ib ? (ib.private_key || '') : '';
+    document.getElementById('xi-pub').value = ib ? (ib.public_key || '') : '';
+    document.getElementById('xi-sids').value = ib ? (ib.short_ids || '') : '';
+    document.getElementById('xi-path').value = ib ? (ib.path || '/') : '/';
+    document.getElementById('xray-inbound-modal').classList.add('active');
     document.getElementById('modal-overlay').classList.add('active');
 }
 
-async function createVlessClient() {
+async function saveNativeInbound() {
+    const id = parseInt(document.getElementById('xi-id').value, 10) || 0;
     const payload = {
-        alias: document.getElementById('vl-alias').value.trim(),
-        email: document.getElementById('vl-alias').value.trim(),
-        host: document.getElementById('vl-host').value.trim(),
-        port: parseInt(document.getElementById('vl-port').value, 10) || 443,
-        public_key: document.getElementById('vl-pbk').value.trim(),
-        sni: document.getElementById('vl-sni').value.trim() || 'www.google.com',
-        short_id: document.getElementById('vl-sid').value.trim(),
-        days: parseInt(document.getElementById('vl-days').value, 10) || 30,
+        remark: document.getElementById('xi-remark').value.trim(),
+        protocol: document.getElementById('xi-proto').value,
+        port: parseInt(document.getElementById('xi-port').value, 10) || 8448,
+        network: document.getElementById('xi-net').value,
+        security: document.getElementById('xi-sec').value,
+        fingerprint: document.getElementById('xi-fp').value,
+        sni: document.getElementById('xi-sni').value.trim(),
+        dest: document.getElementById('xi-dest').value.trim(),
+        flow: document.getElementById('xi-flow').value.trim(),
+        private_key: document.getElementById('xi-priv').value.trim(),
+        public_key: document.getElementById('xi-pub').value.trim(),
+        short_ids: document.getElementById('xi-sids').value.trim(),
+        path: document.getElementById('xi-path').value.trim() || '/',
+        sniffing: true,
+        enabled: true,
+    };
+    const url = id > 0 ? `/api/xray/native/inbounds/${id}` : '/api/xray/native/inbounds';
+    const method = id > 0 ? 'PUT' : 'POST';
+    try {
+        const res = await apiFetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+        const d = await res.json();
+        if (!res.ok) { showToast(d.detail || 'Ошибка сохранения', 'error'); return; }
+        closeAllModals();
+        showToast(d.apply_error ? ('Сохранено, но Xray: ' + d.apply_error) : (d.apply_msg || 'Инбаунд применён!'), d.apply_error ? 'warning' : 'success');
+        loadXrayPanel();
+    } catch (e) { showToast('Ошибка: ' + e.message, 'error'); }
+}
+
+async function toggleNativeInbound(id) {
+    const res = await apiFetch(`/api/xray/native/inbounds/${id}/toggle`, { method: 'POST' });
+    if (res.ok) { showToast('Статус инбаунда обновлён', 'success'); loadXrayPanel(); }
+}
+
+async function deleteNativeInbound(id) {
+    if (!confirm('Удалить инбаунд и всех его клиентов?')) return;
+    const res = await apiFetch(`/api/xray/native/inbounds/${id}`, { method: 'DELETE' });
+    if (res.ok) { showToast('Инбаунд удалён', 'success'); loadXrayPanel(); }
+}
+
+function openNativeClientModal(inboundId) {
+    document.getElementById('xc-inb-id').value = inboundId;
+    document.getElementById('xc-alias').value = '';
+    document.getElementById('xc-limit').value = '0';
+    document.getElementById('xc-days').value = '30';
+    document.getElementById('xray-client-modal').classList.add('active');
+    document.getElementById('modal-overlay').classList.add('active');
+}
+
+async function saveNativeClient() {
+    const payload = {
+        inbound_id: parseInt(document.getElementById('xc-inb-id').value, 10),
+        alias: document.getElementById('xc-alias').value.trim(),
+        limit_gb: parseInt(document.getElementById('xc-limit').value, 10) || 0,
+        days: parseInt(document.getElementById('xc-days').value, 10) || 0,
     };
     try {
-        const res = await apiFetch('/api/xray/client', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-        const data = await res.json();
-        if (!res.ok) { showToast(data.detail || 'Ошибка создания', 'error'); return; }
+        const res = await apiFetch('/api/xray/native/clients', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+        const d = await res.json();
+        if (!res.ok) { showToast(d.detail || 'Ошибка создания клиента', 'error'); return; }
         closeAllModals();
-        showToast('VLESS клиент создан!', 'success');
+        showToast('Клиент создан и добавлен в kjzn-xray!', 'success');
         loadXrayPanel();
-    } catch (e) {
-        showToast('Ошибка: ' + e.message, 'error');
-    }
+    } catch (e) { showToast('Ошибка: ' + e.message, 'error'); }
 }
 
-async function deleteVlessClient(uuid) {
-    if (!confirm('Удалить VLESS клиента?')) return;
-    const res = await apiFetch(`/api/xray/client/${encodeURIComponent(uuid)}`, { method: 'DELETE' });
-    if (res.ok) { showToast('Удалено', 'success'); loadXrayPanel(); }
+async function toggleNativeClient(uuid) {
+    const res = await apiFetch(`/api/xray/native/clients/${encodeURIComponent(uuid)}/toggle`, { method: 'POST' });
+    if (res.ok) { showToast('Статус клиента обновлён', 'success'); loadXrayPanel(); }
 }
 
-function showVlessQR(uuid, title) {
-    document.getElementById('logs-modal-title').textContent = `📲 VLESS QR · ${title}`;
-    document.getElementById('logs-modal-body').innerHTML = `<div style="text-align:center; padding:12px;"><img src="/api/xray/client/${encodeURIComponent(uuid)}/qr" style="max-width:240px; border-radius:12px; background:#fff; padding:8px;"></div>`;
-    document.getElementById('logs-modal').classList.add('active');
-    document.getElementById('modal-overlay').classList.add('active');
+async function resetNativeClientTraffic(uuid) {
+    const res = await apiFetch(`/api/xray/native/clients/${encodeURIComponent(uuid)}/reset-traffic`, { method: 'POST' });
+    if (res.ok) { showToast('Трафик сброшен', 'success'); loadXrayPanel(); }
+}
+
+async function deleteNativeClient(uuid) {
+    if (!confirm('Удалить клиента из Xray?')) return;
+    const res = await apiFetch(`/api/xray/native/clients/${encodeURIComponent(uuid)}`, { method: 'DELETE' });
+    if (res.ok) { showToast('Клиент удалён', 'success'); loadXrayPanel(); }
+}
+
+async function applyNativeXrayConfig() {
+    const res = await apiFetch('/api/xray/native/apply', { method: 'POST' });
+    const d = await res.json();
+    showToast(res.ok ? (d.msg || 'Применено!') : (d.detail || 'Ошибка'), res.ok ? 'success' : 'error');
+    loadXrayPanel();
+}
+
+async function syncNativeXrayTraffic() {
+    const res = await apiFetch('/api/xray/native/sync-traffic', { method: 'POST' });
+    const d = await res.json();
+    showToast(res.ok ? `Трафик обновлён (${d.updated || 0} кл.)` : (d.detail || 'Не удалось опросить Stats API'), res.ok ? 'success' : 'warning');
+    loadXrayPanel();
+}
+
+async function saveXrayPublicHost() {
+    const host = (document.getElementById('xray-pub-host-input')?.value || '').trim();
+    if (!host) return;
+    const res = await apiFetch('/api/xray/native/public-host', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ host }) });
+    if (res.ok) { showToast('Публичный хост сохранён!', 'success'); loadXrayPanel(); }
 }
 
 function copyTextValue(val) {

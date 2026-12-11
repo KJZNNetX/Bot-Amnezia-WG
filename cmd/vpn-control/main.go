@@ -62,6 +62,40 @@ func startWebhookMonitor(ctx context.Context, cfg *config.Config, tg *tgapi.Clie
 	}()
 }
 
+func runSetAdminCLI(baseDir string, args []string) int {
+	if len(args) < 2 {
+		fmt.Fprintln(os.Stderr, "Использование: vpn-control set-admin <username> <password>")
+		return 1
+	}
+	u, p := strings.TrimSpace(args[0]), args[1]
+	if len(u) < 3 || len(p) < 8 {
+		fmt.Fprintln(os.Stderr, "Логин: от 3 символов, пароль: от 8 символов")
+		return 1
+	}
+	cfg, err := config.Load(baseDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Ошибка конфигурации: %v\n", err)
+		return 1
+	}
+	store, err := db.Open(cfg.DBFile)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Ошибка БД: %v\n", err)
+		return 1
+	}
+	defer store.Close()
+	hash, err := webapp.HashPassword(p)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Ошибка хеширования: %v\n", err)
+		return 1
+	}
+	if err := store.UpsertAdminAccount(u, hash); err != nil {
+		fmt.Fprintf(os.Stderr, "Ошибка сохранения: %v\n", err)
+		return 1
+	}
+	fmt.Printf("✓ Учётная запись администратора '%s' успешно сохранена!\n", u)
+	return 0
+}
+
 func runSetWebhookCLI(baseDir, explicitURL string) int {
 	cfg, err := config.Load(baseDir)
 	if err != nil {
@@ -133,10 +167,12 @@ func main() {
 		os.Exit(runSetWebhookCLI(baseDir, flagURL))
 	case "pki":
 		os.Exit(cli.RunPKI(baseDir, os.Args[2:]))
+	case "set-admin":
+		os.Exit(runSetAdminCLI(baseDir, os.Args[2:]))
 	case "serve", "bot":
 		// handled below
 	default:
-		fmt.Fprintf(os.Stderr, "Неизвестная команда: %s\nДоступные команды: serve, bot, set-webhook, pki, setup, add-node, list-nodes, test, version\n", sub)
+		fmt.Fprintf(os.Stderr, "Неизвестная команда: %s\nДоступные команды: serve, bot, set-webhook, set-admin, pki, setup, add-node, list-nodes, test, version\n", sub)
 		os.Exit(1)
 	}
 
@@ -162,6 +198,20 @@ func main() {
 		log.Fatalf("Ошибка открытия БД: %v", err)
 	}
 	defer store.Close()
+
+	// Seed SQLite nodes table from .env on first boot and load enabled DB nodes
+	_ = store.SeedNodesFromConfig(cfg.Nodes)
+	if managed, merr := store.ListNodes(); merr == nil && len(managed) > 0 {
+		var enabled []config.NodeSpec
+		for _, m := range managed {
+			if m.Enabled {
+				enabled = append(enabled, m.ToNodeSpec())
+			}
+		}
+		if len(enabled) > 0 {
+			cfg.Nodes = enabled
+		}
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

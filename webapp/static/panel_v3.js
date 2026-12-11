@@ -1,5 +1,13 @@
 /* panel_v3.js — KJZNNETx Panel v3.0 (Multi-Node Fleet, VLESS/Xray, Container Logs, Password/2FA/Sessions) */
 
+function apiFetch(url, opts = {}) {
+    const headers = Object.assign({}, opts.headers || {});
+    if (typeof tg !== 'undefined' && tg && tg.initData && !headers['X-Telegram-Init-Data']) {
+        headers['X-Telegram-Init-Data'] = tg.initData;
+    }
+    return fetch(url, Object.assign({ credentials: 'same-origin' }, opts, { headers }));
+}
+
 let _loginMode = 'apikey';
 let _fleetSubtab = 'nodes';
 let _managedNodesCache = [];

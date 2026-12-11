@@ -216,6 +216,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if strings.HasPrefix(decodedPath, "/sub/") && r.Method == http.MethodGet {
+		s.handlePublicSubscription(w, strings.TrimPrefix(decodedPath, "/sub/"))
+		return
+	}
+
 	// Enable gzip compression for non-SSE, non-binary endpoints when client supports it.
 	if r.Method != http.MethodHead &&
 		decodedPath != "/api/events" &&

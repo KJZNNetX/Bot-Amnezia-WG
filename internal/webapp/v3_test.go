@@ -100,4 +100,63 @@ func TestV3PasswordAuth2FASessionsNodesAndVLESS(t *testing.T) {
 	if !vlResp.OK || !strings.HasPrefix(vlResp.VLESSURI, "vless://") || vlResp.Client.UUID == "" {
 		t.Fatalf("VLESS create failed: %+v", vlResp)
 	}
+
+	// 7. Native Xray-Core: X25519 keygen, Inbound create, Client create, and public /sub/<token> subscription
+	reqKG, _ := http.NewRequest(http.MethodPost, env.ts.URL+"/api/xray/native/keygen", nil)
+	reqKG.AddCookie(sessCookie)
+	resKG, _ := http.DefaultClient.Do(reqKG)
+	var kgResp struct {
+		OK         bool   `json:"ok"`
+		PrivateKey string `json:"private_key"`
+		PublicKey  string `json:"public_key"`
+		ShortID    string `json:"short_id"`
+	}
+	_ = json.NewDecoder(resKG.Body).Decode(&kgResp)
+	_ = resKG.Body.Close()
+	if !kgResp.OK || len(kgResp.PrivateKey) < 32 || len(kgResp.PublicKey) < 32 {
+		t.Fatalf("X25519 keygen failed: %+v", kgResp)
+	}
+
+	reqIB, _ := http.NewRequest(http.MethodPost, env.ts.URL+"/api/xray/native/inbounds", strings.NewReader(`{"remark":"SE Reality Test","protocol":"vless","port":8448,"network":"tcp","security":"reality","sni":"www.google.com"}`))
+	reqIB.AddCookie(sessCookie)
+	resIB, _ := http.DefaultClient.Do(reqIB)
+	var ibResp struct {
+		OK      bool `json:"ok"`
+		Inbound struct {
+			ID         int64  `json:"id"`
+			PrivateKey string `json:"private_key"`
+			PublicKey  string `json:"public_key"`
+		} `json:"inbound"`
+	}
+	_ = json.NewDecoder(resIB.Body).Decode(&ibResp)
+	_ = resIB.Body.Close()
+	if !ibResp.OK || ibResp.Inbound.ID == 0 || ibResp.Inbound.PublicKey == "" {
+		t.Fatalf("native inbound create failed: %+v", ibResp)
+	}
+
+	reqNC, _ := http.NewRequest(http.MethodPost, env.ts.URL+"/api/xray/native/clients", strings.NewReader(`{"inbound_id":1,"alias":"Bob Reality","limit_gb":100,"days":30}`))
+	reqNC.AddCookie(sessCookie)
+	resNC, _ := http.DefaultClient.Do(reqNC)
+	var ncResp struct {
+		OK       bool   `json:"ok"`
+		ShareURI string `json:"share_uri"`
+		Client   struct {
+			SubToken string `json:"sub_token"`
+		} `json:"client"`
+	}
+	_ = json.NewDecoder(resNC.Body).Decode(&ncResp)
+	_ = resNC.Body.Close()
+	if !ncResp.OK || !strings.HasPrefix(ncResp.ShareURI, "vless://") || ncResp.Client.SubToken == "" {
+		t.Fatalf("native client create failed: %+v", ncResp)
+	}
+
+	// Public /sub/<token> without auth must return base64 subscription + Subscription-Userinfo header
+	resSub, err := http.Get(env.ts.URL + "/sub/" + ncResp.Client.SubToken)
+	if err != nil || resSub.StatusCode != 200 {
+		t.Fatalf("public /sub/ failed: err=%v status=%v", err, resSub)
+	}
+	if !strings.Contains(resSub.Header.Get("Subscription-Userinfo"), "total=") {
+		t.Fatalf("missing Subscription-Userinfo header: %q", resSub.Header.Get("Subscription-Userinfo"))
+	}
+	_ = resSub.Body.Close()
 }

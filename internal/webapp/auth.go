@@ -328,6 +328,12 @@ func (s *Server) TryGetAuthenticatedAdmin(r *http.Request) *AdminPrincipal {
 		return &AdminPrincipal{ID: s.Cfg.AdminID, AuthType: "api_key", FirstName: "API Admin"}
 	}
 	if c, err := r.Cookie(SessionCookieName); err == nil && c.Value != "" {
+		if aid, uname, _, ok := s.verifyTrackedSessionCookie(c.Value); ok {
+			if uname == "" {
+				uname = "Admin"
+			}
+			return &AdminPrincipal{ID: aid, AuthType: "session", FirstName: uname}
+		}
 		if sess := s.VerifySessionToken(c.Value); sess != nil {
 			return sess
 		}
@@ -387,6 +393,13 @@ func (s *Server) requireAdmin(w http.ResponseWriter, r *http.Request) (*AdminPri
 	}
 
 	if c, err := r.Cookie(SessionCookieName); err == nil && c.Value != "" {
+		if aid, uname, _, ok := s.verifyTrackedSessionCookie(c.Value); ok {
+			if uname == "" {
+				uname = "Admin"
+			}
+			s.Limiter.ClearAuthFailures(ip)
+			return &AdminPrincipal{ID: aid, AuthType: "session", FirstName: uname}, true
+		}
 		if sess := s.VerifySessionToken(c.Value); sess != nil {
 			s.Limiter.ClearAuthFailures(ip)
 			return sess, true

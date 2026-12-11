@@ -6,8 +6,9 @@
     <title>KJZNNETx Admin Panel</title>
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
     <script src="/static/chart.js?v=20"></script>
-    <link rel="stylesheet" href="/static/theme.css?v=20">
-    <link rel="stylesheet" href="/static/index.css?v=20">
+    <script src="/static/panel_v3.js?v=30"></script>
+    <link rel="stylesheet" href="/static/theme.css?v=22">
+    <link rel="stylesheet" href="/static/index.css?v=22">
 </head>
 <body>
     <div id="toast-container" class="toast-container"></div>
@@ -200,6 +201,50 @@
         </div>
 
         <div class="card">
+            <div class="card-header">
+                <span>🔐 Безопасность веб-панели (v3.0)</span>
+                <span id="sec-2fa-status" class="pill-badge">⚪ 2FA выключена</span>
+            </div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px;">
+                <div>
+                    <label class="form-label">Логин администратора</label>
+                    <input type="text" id="sec-admin-user" class="form-control" placeholder="admin">
+                </div>
+                <div>
+                    <label class="form-label">Новый пароль (от 8 симв.)</label>
+                    <input type="password" id="sec-admin-pass" class="form-control" placeholder="••••••••">
+                </div>
+            </div>
+            <button class="btn btn-primary btn-sm" onclick="saveAdminPassword()" style="margin-bottom:14px;">Сохранить логин и пароль</button>
+
+            <div style="height:1px; background:var(--border-hairline); margin:12px 0;"></div>
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px;">
+                <span style="font-size:13px; font-weight:600;">Двухфакторная аутентификация (TOTP)</span>
+                <div>
+                    <button id="btn-2fa-start" class="btn btn-secondary btn-sm" onclick="start2FASetup()">Настроить 2FA</button>
+                    <button id="btn-2fa-disable" class="btn btn-danger btn-sm" style="display:none;" onclick="disable2FA()">Отключить 2FA</button>
+                </div>
+            </div>
+            <div id="sec-2fa-setup-box" style="display:none; background:var(--surface-input); padding:12px; border-radius:12px; border:1px solid var(--border-hairline); margin-bottom:12px;">
+                <div style="text-align:center; margin-bottom:8px;">
+                    <img id="sec-2fa-qr" style="width:170px; height:170px; border-radius:10px; background:#fff; padding:6px;">
+                    <div class="mono" style="font-size:11px; color:var(--text-muted); margin-top:6px;">Ключ: <b id="sec-2fa-secret"></b></div>
+                </div>
+                <div style="display:flex; gap:8px;">
+                    <input type="text" id="sec-2fa-code" class="form-control mono" placeholder="6-значный код" maxlength="6">
+                    <button class="btn btn-primary btn-sm" onclick="confirm2FAEnable()">Активировать</button>
+                </div>
+            </div>
+
+            <div style="height:1px; background:var(--border-hairline); margin:12px 0;"></div>
+            <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:8px;">
+                <span style="font-size:13px; font-weight:600;">Активные веб-сессии</span>
+                <button class="btn btn-outline btn-sm" onclick="revokeOtherSessions()">Завершить остальные</button>
+            </div>
+            <div id="sec-sessions-list"></div>
+        </div>
+
+        <div class="card">
             <h4 style="margin-bottom:12px;">Инструменты и бэкапы</h4>
             <div class="action-grid" style="margin-bottom:8px;">
                 <button class="btn btn-secondary" onclick="syncDatabaseWithVpn()">🔄 Синхр. БД</button>
@@ -210,6 +255,36 @@
         </div>
     </div>
 
+    <!-- ═══ 6. Fleet & Protocols (Nodes + VLESS Xray) ══════════════════════ -->
+    <div id="page-fleet" class="page">
+        <div class="page-header">
+            <div>
+                <h2 class="page-title">Ноды и VLESS</h2>
+                <div class="page-subtitle">Управление парком серверов, mTLS PKI, логами и Xray VLESS</div>
+            </div>
+            <div style="display:flex; gap:8px;">
+                <button class="btn btn-primary btn-sm" onclick="openNodeEditModal()">➕ Добавить сервер</button>
+                <button class="btn btn-secondary btn-sm" onclick="openVlessCreateModal()">⚡ Новый VLESS</button>
+            </div>
+        </div>
+
+        <div class="tabs-wrapper">
+            <button type="button" class="tab-btn active" id="fleet-btn-nodes" onclick="switchFleetTab('nodes')">🖥️ Серверы (Ноды)</button>
+            <button type="button" class="tab-btn" id="fleet-btn-vless" onclick="switchFleetTab('vless')">⚡ VLESS / Xray</button>
+        </div>
+
+        <div id="fleet-view-nodes">
+            <div id="fleet-nodes-list"></div>
+        </div>
+
+        <div id="fleet-view-vless" style="display:none;">
+            <h4 style="margin:6px 0 10px;">Обнаруженные Xray / 3X-UI инбаунды</h4>
+            <div id="vless-inbounds-list" style="margin-bottom:16px;"></div>
+            <h4 style="margin:6px 0 10px;">Управляемые VLESS клиенты</h4>
+            <div id="vless-clients-list"></div>
+        </div>
+    </div>
+
     <!-- ═══ Bulk Actions Bar ═══════════════════════════════════════════════ -->
     <div id="bulk-actions-bar" class="bulk-actions-bar">
         <button class="btn btn-warning btn-sm" style="flex:1;" onclick="bulkExtend(30)">+30 дн.</button>
@@ -217,8 +292,15 @@
         <button class="btn btn-danger btn-sm" style="flex:1;" onclick="bulkDelete()">Удалить</button>
     </div>
 
-    <!-- ═══ Bottom Navigation Bar (5 Tabs — Вариант Б) ═════════════════════ -->
+    <!-- ═══ Bottom Navigation Bar (Mobile) / Left Sidebar (Desktop) ════════ -->
     <div class="tab-bar">
+        <div class="sidebar-brand">
+            <div class="sidebar-brand-icon">🛡️</div>
+            <div>
+                <div class="sidebar-brand-title">KJZNNETx</div>
+                <div class="sidebar-brand-sub"><span class="sidebar-live-dot"></span> Admin Control</div>
+            </div>
+        </div>
         <button class="tab-btn active" onclick="switchPage('dashboard', this)">
             <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
             <span>Дашборд</span>
@@ -226,6 +308,10 @@
         <button class="tab-btn" onclick="switchPage('users', this)">
             <svg viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
             <span>Абоненты</span>
+        </button>
+        <button class="tab-btn" onclick="switchPage('fleet', this)">
+            <svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>
+            <span>Ноды & VLESS</span>
         </button>
         <button class="tab-btn" onclick="switchPage('comms', this)">
             <span id="comms-nav-badge" class="nav-badge">0</span>
@@ -240,6 +326,10 @@
             <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
             <span>Настройки</span>
         </button>
+        <div class="sidebar-footer">
+            <div class="sidebar-kbd-hint"><span>Поиск абонента</span><kbd>/</kbd></div>
+            <div class="sidebar-kbd-hint"><span>Закрыть окно</span><kbd>Esc</kbd></div>
+        </div>
     </div>
 
     <!-- ═══ MODALS ═════════════════════════════════════════════════════════ -->
@@ -513,17 +603,85 @@
         <button class="btn btn-primary" onclick="submitQuickBind()">✅ Привязать аккаунт</button>
     </div>
 
-    <!-- Admin Login Modal (for standalone browser access outside Telegram) -->
-    <div id="auth-login-modal" class="modal" style="z-index:10000; max-height:420px;">
-        <div style="text-align:center; margin-bottom:14px;">
-            <div style="font-size:34px; margin-bottom:6px;">🔐</div>
-            <h3 style="margin:0;">Вход в KJZNNETx Admin</h3>
-            <div style="font-size:12px; color:var(--text-muted); margin-top:4px;">Введите ADMIN_API_KEY для открытия защищённой сессии</div>
+    <!-- Node Edit Modal -->
+    <div id="node-edit-modal" class="modal" style="z-index:260;">
+        <button class="modal-close" onclick="closeAllModals()">×</button>
+        <h3 id="node-modal-title" style="margin-bottom:12px;">➕ Подключить сервер</h3>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px;">
+            <div><label class="form-label">ID ноды</label><input id="nm-id" class="form-control mono" placeholder="edge_nl"></div>
+            <div><label class="form-label">Название (Alias)</label><input id="nm-alias" class="form-control" placeholder="🇳🇱 NL Server"></div>
         </div>
-        <input type="password" id="auth-api-key-input" class="form-control" placeholder="API ключ администратора" autocomplete="current-password"
-            onkeydown="if(event.key==='Enter'){event.preventDefault(); submitApiKeyLogin();}" style="margin-bottom:10px;">
-        <div id="auth-login-error" style="color:var(--danger); font-size:12px; margin-bottom:10px; display:none;"></div>
-        <button id="auth-login-btn" class="btn btn-primary" onclick="submitApiKeyLogin()">Войти</button>
+        <div style="display:grid; grid-template-columns:2fr 1fr 1fr; gap:10px; margin-bottom:10px;">
+            <div><label class="form-label">IP / Host (или local)</label><input id="nm-host" class="form-control mono" placeholder="198.51.100.20"></div>
+            <div><label class="form-label">SSH порт</label><input id="nm-port" class="form-control mono" value="22"></div>
+            <div><label class="form-label">SSH user</label><input id="nm-user" class="form-control mono" value="root"></div>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px; margin-bottom:10px;">
+            <div><label class="form-label">AWG контейнер</label><input id="nm-container" class="form-control mono" value="amnezia-awg2"></div>
+            <div><label class="form-label">Интерфейс</label><input id="nm-iface" class="form-control mono" value="awg0"></div>
+            <div><label class="form-label">Xray контейнер</label><input id="nm-xray" class="form-control mono" value="xray"></div>
+        </div>
+        <div style="margin-bottom:14px;">
+            <label class="form-label">mTLS Agent URL (опционально)</label>
+            <input id="nm-agent" class="form-control mono" placeholder="https://198.51.100.20:9443">
+        </div>
+        <button class="btn btn-primary" onclick="saveManagedNode()">💾 Сохранить ноду</button>
+    </div>
+
+    <!-- VLESS Client Create Modal -->
+    <div id="vless-create-modal" class="modal" style="z-index:260;">
+        <button class="modal-close" onclick="closeAllModals()">×</button>
+        <h3 style="margin-bottom:12px;">⚡ Новый VLESS Reality клиент</h3>
+        <div style="display:grid; grid-template-columns:2fr 1fr; gap:10px; margin-bottom:10px;">
+            <div><label class="form-label">Имя / Email</label><input id="vl-alias" class="form-control" placeholder="Иван VLESS"></div>
+            <div><label class="form-label">Дней</label><input id="vl-days" type="number" class="form-control mono" value="30"></div>
+        </div>
+        <div style="display:grid; grid-template-columns:2fr 1fr; gap:10px; margin-bottom:10px;">
+            <div><label class="form-label">Хост / IP сервера</label><input id="vl-host" class="form-control mono" placeholder="example.com"></div>
+            <div><label class="form-label">Порт</label><input id="vl-port" type="number" class="form-control mono" value="443"></div>
+        </div>
+        <div style="margin-bottom:10px;"><label class="form-label">Reality PublicKey (pbk)</label><input id="vl-pbk" class="form-control mono" placeholder="PublicKey из 3X-UI / Xray"></div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:14px;">
+            <div><label class="form-label">SNI</label><input id="vl-sni" class="form-control mono" value="www.google.com"></div>
+            <div><label class="form-label">ShortID (sid)</label><input id="vl-sid" class="form-control mono" placeholder="a1b2c3d4"></div>
+        </div>
+        <button class="btn btn-primary" onclick="createVlessClient()">⚡ Сгенерировать VLESS + QR</button>
+    </div>
+
+    <!-- Container Logs / PKI / QR Viewer Modal -->
+    <div id="logs-modal" class="modal" style="z-index:270;">
+        <button class="modal-close" onclick="closeAllModals()">×</button>
+        <h3 id="logs-modal-title" style="margin-bottom:10px;">📜 Логи контейнера</h3>
+        <pre id="logs-modal-body" class="mono" style="background:#0a0c10; color:#d7e2f2; padding:12px; border-radius:12px; border:1px solid var(--border-hairline); max-height:60vh; overflow:auto; font-size:11.5px; line-height:1.45; white-space:pre-wrap; word-break:break-all; margin:0;"></pre>
+    </div>
+
+    <!-- Admin Login Modal (Password + 2FA or API Key) -->
+    <div id="auth-login-modal" class="modal" style="z-index:10000; max-height:520px;">
+        <div style="text-align:center; margin-bottom:12px;">
+            <div style="font-size:32px; margin-bottom:4px;">🛡️</div>
+            <h3 style="margin:0;">Вход в KJZNNETx Panel</h3>
+            <div style="font-size:12px; color:var(--text-muted); margin-top:4px;">Логин/пароль с 2FA или резервный API-ключ</div>
+        </div>
+        <div class="tabs-wrapper" style="margin-bottom:12px;">
+            <button type="button" id="login-tab-pass" class="tab-btn" onclick="switchLoginMode('password')">🔐 Логин / Пароль</button>
+            <button type="button" id="login-tab-key" class="tab-btn active" onclick="switchLoginMode('apikey')">🔑 API-ключ</button>
+        </div>
+        <div id="login-box-pass" style="display:none;">
+            <input type="text" id="auth-user-input" class="form-control" placeholder="Логин" autocomplete="username" style="margin-bottom:8px;">
+            <input type="password" id="auth-pass-input" class="form-control" placeholder="Пароль" autocomplete="current-password"
+                onkeydown="if(event.key==='Enter'){event.preventDefault(); submitPasswordLogin();}" style="margin-bottom:8px;">
+            <div id="auth-totp-wrap" style="display:none; margin-bottom:8px;">
+                <input type="text" id="auth-totp-input" class="form-control mono" placeholder="6-значный код 2FA (TOTP)" maxlength="6"
+                    onkeydown="if(event.key==='Enter'){event.preventDefault(); submitPasswordLogin();}">
+            </div>
+            <button id="auth-pass-btn" class="btn btn-primary" onclick="submitPasswordLogin()">Войти</button>
+        </div>
+        <div id="login-box-key">
+            <input type="password" id="auth-api-key-input" class="form-control" placeholder="API ключ администратора" autocomplete="current-password"
+                onkeydown="if(event.key==='Enter'){event.preventDefault(); submitApiKeyLogin();}" style="margin-bottom:10px;">
+            <button id="auth-login-btn" class="btn btn-primary" onclick="submitApiKeyLogin()">Войти по ключу</button>
+        </div>
+        <div id="auth-login-error" style="color:var(--danger); font-size:12px; margin-top:10px; display:none;"></div>
     </div>
 
     <!-- Universal In-App Alert / Confirm Modal -->
@@ -800,9 +958,10 @@
 
             if (pageId === 'dashboard') { loadDashboard(); refreshCommsBadges(); }
             if (pageId === 'users') loadUsers();
+            if (pageId === 'fleet') switchFleetTab(_fleetSubtab || 'nodes');
             if (pageId === 'comms') { loadCommsTabData(); refreshCommsBadges(); }
             if (pageId === 'audit') loadAudit();
-            if (pageId === 'settings') loadSettings();
+            if (pageId === 'settings') { loadSettings(); if (typeof loadSecurityPanel === 'function') loadSecurityPanel(); }
         }
 
         function jumpToUsersFilter(filter) {
@@ -2296,6 +2455,9 @@
                     const stRes = await fetch('/api/auth/status', { credentials: 'same-origin' });
                     if (stRes.ok) {
                         const st = await stRes.json();
+                        if (st.has_password_account && typeof switchLoginMode === 'function') {
+                            switchLoginMode('password');
+                        }
                         if (st.version) {
                             const vEl = document.getElementById('app-version');
                             if (vEl) vEl.textContent = 'v' + st.version;
@@ -2341,6 +2503,18 @@
                 _sseSource.onerror = () => { _sseConnected = false; };
             } catch (_) { _sseConnected = false; }
         }
+
+        // Desktop keyboard shortcuts: Esc closes modals, '/' focuses subscriber search
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && _isAuthenticated) {
+                closeAllModals();
+            } else if (e.key === '/' && _isAuthenticated && !['INPUT', 'TEXTAREA', 'SELECT'].includes((document.activeElement || {}).tagName)) {
+                e.preventDefault();
+                const usersBtn = document.querySelectorAll('.tab-bar .tab-btn')[1];
+                if (activeTab !== 'users' && usersBtn) switchPage('users', usersBtn);
+                setTimeout(() => { const s = document.getElementById('search-input'); if (s) s.focus(); }, 60);
+            }
+        });
 
         bootstrapAuth();
         setInterval(() => {

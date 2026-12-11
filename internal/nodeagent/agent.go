@@ -24,7 +24,7 @@ import (
 )
 
 // AgentVersion is the default node-agent version and can be overridden at build time via -ldflags.
-var AgentVersion = "2.1.0"
+var AgentVersion = "3.0.0"
 
 const maxBodyBytes = 16384
 
@@ -816,6 +816,23 @@ func (a *Agent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"awg_monitor": monSt,
 			})
 		default:
+			if strings.HasPrefix(path, "/logs/") {
+				cont := strings.TrimPrefix(path, "/logs/")
+				if !a.cfg.AllowedContainers[cont] && cont != "xray" && cont != "3x-ui" {
+					sendJSON(w, 403, map[string]any{"ok": false, "error": "Container not allowed"})
+					return
+				}
+				lines := 80
+				if ls := r.URL.Query().Get("lines"); ls != "" {
+					if n, err := strconv.Atoi(ls); err == nil && n >= 10 && n <= 300 {
+						lines = n
+					}
+				}
+				argv := append(a.cmdPrefix(), "docker", "logs", "--tail", strconv.Itoa(lines), cont)
+				res := a.runTimeout(8*time.Second, argv...)
+				sendJSON(w, 200, map[string]any{"ok": res.ReturnCode == 0, "container": cont, "logs": strings.TrimSpace(res.Stdout + "\n" + res.Stderr)})
+				return
+			}
 			sendJSON(w, 404, map[string]any{"ok": false, "error": "Not found"})
 		}
 

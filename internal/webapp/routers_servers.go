@@ -225,6 +225,8 @@ func (s *Server) dispatchServerRoute(w http.ResponseWriter, r *http.Request, pat
 			writeJSON(w, 200, hist)
 		case "services":
 			s.handleServerServices(w, side)
+		case "logs":
+			s.handleServerLogs(w, r, side)
 		default:
 			writeDetailError(w, 404, "Not Found")
 		}
